@@ -70,6 +70,28 @@ sealed interface CodingOutcome {
     data class StepLimit(val steps: Int) : CodingOutcome
 }
 
+/**
+ * Where the context window goes, in estimated tokens (see [CodingLimits.charsPerToken]). The categories
+ * plus [free] add up to [window]; [reserved] is the room kept for the model's reply.
+ */
+data class ContextUsage(
+    val window: Int,
+    val system: Int,
+    val tools: Int,
+    val rules: Int,
+    val memory: Int,
+    val userMessages: Int,
+    val assistantMessages: Int,
+    val toolResults: Int,
+    val reserved: Int,
+    /** Tokens of conversation held in the session but not sent: shortened or dropped to fit. */
+    val trimmed: Int,
+    val messageCount: Int,
+) {
+    val used: Int get() = system + tools + rules + memory + userMessages + assistantMessages + toolResults
+    val free: Int get() = (window - used - reserved).coerceAtLeast(0)
+}
+
 data class CodingLimits(
     val maxSteps: Int = 30,
     /** More calls than this in one reply are not run (their results would not fit the context together). */
@@ -364,6 +386,31 @@ class CodingAgent(
     }
 
     // ── Context ──────────────────────────────────────────────────────────────
+
+    /** What the next request would put in the context window, by category: the basis of `/context`. */
+    fun contextUsage(session: ChatSession, config: BackendConfig): ContextUsage {
+        val system = buildSystemPrompt()
+        val sent = fitHistory(session.messages, system, config)
+        fun tokens(chars: Int) = Math.ceil(chars / limits.charsPerToken).toInt()
+        fun role(r: ChatRole) = tokens(sent.filter { it.role == r }.sumOf { it.content.length })
+        val toolsChars = toolSpecs.sumOf { it.name.length + it.description.length + it.usage.length + 20 }
+        val rulesChars = sources.rulesPromptBlock().length
+        val memoryChars = sources.memoryPromptBlock().length
+        val held = session.messages.sumOf { it.content.length }
+        return ContextUsage(
+            window = config.contextLength,
+            system = tokens((system.length - toolsChars - rulesChars - memoryChars).coerceAtLeast(0)),
+            tools = tokens(toolsChars),
+            rules = tokens(rulesChars),
+            memory = tokens(memoryChars),
+            userMessages = role(ChatRole.USER),
+            assistantMessages = role(ChatRole.ASSISTANT),
+            toolResults = role(ChatRole.TOOL),
+            reserved = outputReserve(config),
+            trimmed = tokens((held - sent.sumOf { it.content.length }).coerceAtLeast(0)),
+            messageCount = session.messages.size,
+        )
+    }
 
     private fun outputReserve(config: BackendConfig) = minOf(config.maxTokens, (config.contextLength * limits.outputReserveShare).toInt())
 

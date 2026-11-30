@@ -182,7 +182,7 @@ object CliArgs {
         |  -h, --help                  show this help
         |      --version               show the version
         |
-        |In a session: /help, /config (show settings), /clear (forget the conversation), /yes (toggle auto-approve), /exit
+        |In a session: /help, /config (show settings), /context (context window usage), /clear (forget the conversation), /yes (toggle auto-approve), /exit
     """.trimMargin()
 }
 

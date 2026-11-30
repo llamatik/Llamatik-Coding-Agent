@@ -193,7 +193,7 @@ class CliApp(
             terminal.println(terminal.style(Style.DIM, "Tuned for this machine: context ${c.contextLength / 1024}K · ${c.numThreads} threads · batch ${c.batchSize}   (/config for details, --no-auto to turn off)"))
         }
         options.configWarnings.forEach { terminal.println(terminal.style(Style.YELLOW, "warning: $it")) }
-        terminal.println(terminal.style(Style.DIM, "Project: ${options.workDir}   /help for commands, @path to attach a file, /config for settings, /exit to quit"))
+        terminal.println(terminal.style(Style.DIM, "Project: ${options.workDir}   /help for commands, @path to attach a file, /context for usage, /config for settings, /exit to quit"))
         while (true) {
             val line = terminal.readLine(terminal.style(Style.GREEN, "\n> ")) ?: return 0
             val text = line.trim()
@@ -202,6 +202,7 @@ class CliApp(
                 text == "/exit" || text == "/quit" || text == "exit" || text == "quit" -> return 0
                 text == "/help" -> terminal.println(CliArgs.USAGE.substringAfter("In a session: ").let { "In a session: $it" })
                 text == "/config" -> terminal.println(describeSettings(backend))
+                text == "/context" -> terminal.println(ContextView.render(session.agent.contextUsage(session.chat, backend.config), backend.description, terminal))
                 text == "/clear" -> { session.chat = ChatSession(); terminal.println(terminal.style(Style.DIM, "Conversation cleared.")) }
                 text == "/yes" -> {
                     permissions.autoApprove = !permissions.autoApprove

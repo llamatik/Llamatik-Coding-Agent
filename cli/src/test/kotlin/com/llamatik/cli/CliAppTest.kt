@@ -168,6 +168,20 @@ class CliAppTest {
     }
 
     @Test
+    fun `context shows where the window goes and grows with the conversation`() {
+        val root = project("README.md" to "# Demo\n")
+        val backend = FakeBackend("This project is a small demo used for testing the terminal agent.")
+        val t = ScriptedTerminal("/context", "what is this project?", "/context", "/exit")
+        assertEquals(0, app(CliOptions(workDir = root.toPath()), t, backend).run())
+        assertTrue(t.out.contains("Context usage"))
+        assertTrue(t.out.contains("System prompt"))
+        assertTrue(t.out.contains("Free space"))
+        assertTrue(t.out.contains("0 messages in the conversation"))
+        assertTrue(t.out.contains("2 messages in the conversation"))
+        assertFalse(t.out.contains("Unknown command"))
+    }
+
+    @Test
     fun `end of input leaves the session`() {
         val t = ScriptedTerminal()
         assertEquals(0, app(CliOptions(workDir = project().toPath()), t, FakeBackend()).run())
