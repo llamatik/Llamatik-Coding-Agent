@@ -1,10 +1,10 @@
-package com.llamatik.cli
+package com.llamatik.agent.core.session
 
 import com.llamatik.agent.core.agent.CodingListener
 import java.util.Locale
 
 /** What the model cost this session in time and tokens (`/stats`). */
-internal class SessionStats {
+class SessionStats {
     var tasks = 0; private set
     var requests = 0; private set
     var promptTokens = 0L; private set
@@ -54,7 +54,7 @@ internal class SessionStats {
 }
 
 /** Feeds a [SessionStats] from the agent's progress, passing everything on to [inner]. */
-internal class StatsRecorder(private val stats: SessionStats, private val inner: CodingListener) : CodingListener by inner {
+class StatsRecorder(private val stats: SessionStats, private val inner: CodingListener) : CodingListener by inner {
     override fun onPrompt(estimatedTokens: Int) { stats.prompt(estimatedTokens); inner.onPrompt(estimatedTokens) }
     override fun onGenerating(step: Int) { stats.requestStarted(); inner.onGenerating(step) }
     override fun onTokens(count: Int) { stats.token(count); inner.onTokens(count) }

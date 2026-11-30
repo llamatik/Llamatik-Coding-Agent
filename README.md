@@ -76,7 +76,7 @@ cli/build/install/llamatik/bin/llamatik --discover
 cli/build/install/llamatik/bin/llamatik -m model.gguf -p "Explain this project"
 ```
 
-For editors, point your ACP client at `acp/build/install/llamatik-acp/bin/llamatik-acp` (same `--model` / `--server` options).
+For editors, point your ACP client at `acp/build/install/llamatik-acp/bin/llamatik-acp` (same `--model` / `--server` options). It offers the same modes, slash commands, checklist, checks and saved conversations as the terminal; see [docs/command-line-and-acp.md](docs/command-line-and-acp.md).
 
 ### Commands in a session
 

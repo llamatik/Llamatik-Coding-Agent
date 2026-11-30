@@ -1,4 +1,4 @@
-package com.llamatik.cli
+package com.llamatik.agent.backends.session
 
 import com.google.gson.Gson
 import com.llamatik.agent.core.model.ChatMessage

@@ -92,10 +92,16 @@ class AcpConnection(
     suspend fun newSession(cwd: String, editor: FakeEditor): ClientSession =
         client.newSession(SessionCreationParameters(cwd, emptyList())) { _, _ -> editor }
 
+    /** Opens a saved conversation again; the editor receives its replayed history. */
+    suspend fun loadSession(cwd: String, id: String, editor: FakeEditor): ClientSession =
+        client.loadSession(com.agentclientprotocol.model.SessionId(id), SessionCreationParameters(cwd, emptyList()), editor)
+
     companion object {
         suspend fun open(
-            options: AcpOptions = AcpOptions(),
+            // Conversations and commands of a test live in a folder of their own, never in the real ~/.llamatik.
+            options: AcpOptions = AcpOptions(stateDir = java.nio.file.Files.createTempDirectory("acp-state")),
             capabilities: ClientCapabilities = ClientCapabilities(fs = FileSystemCapability(true, true), terminal = true),
+            planner: (() -> BackendHandle)? = null,
             backend: () -> BackendHandle,
         ): AcpConnection {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -103,7 +109,7 @@ class AcpConnection(
             val toClient = Channel<String>(Channel.UNLIMITED)
 
             val agentProtocol = Protocol(scope, StdioTransport(scope, Dispatchers.Default, toAgent.consumeAsFlow(), { toClient.send(it) }))
-            Agent(agentProtocol, LlamatikAgent(options, backend))
+            Agent(agentProtocol, LlamatikAgent(options, backend, planner))
             agentProtocol.start()
 
             val clientProtocol = Protocol(scope, StdioTransport(scope, Dispatchers.Default, toClient.consumeAsFlow(), { toAgent.send(it) }))

@@ -68,12 +68,26 @@ session. Example for Zed (`settings.json`):
 
 What the editor gets:
 
-* Answers, the agent's reasoning, and every tool call with its status and a short result.
-* Edits as **diffs the editor can show**, applied only after the editor's own permission prompt
-  (`--auto-approve` skips it). Files are read and written *through the editor* when it offers file access,
-  so the agent sees unsaved buffers and edits land in the editor's undo history.
-* Commands in the editor's terminal when it provides one.
-* Files attached to the prompt become attachments (using the editor's unsaved text).
+* The agent's words as it writes them, and every tool call with its status and a short result.
+* Edits as **diffs the editor can show**, applied only after the editor's own permission prompt. Files are read
+  and written *through the editor* when it offers file access, so the agent sees unsaved buffers and edits land
+  in the editor's undo history.
+* **Modes** (the editor's mode picker): *ask* (confirm everything), *edits* (apply edits, confirm commands),
+  *plan* (look, change nothing) and *auto*. `--auto-approve` and `--accept-edits` choose the starting mode.
+* **Slash commands**, advertised to the editor so it can offer them: `/context`, `/compact`, `/undo`, `/redo`,
+  `/rewind`, `/diff`, `/status`, `/commit`, `/plan`, `/mode`, `/agent`, `/stats`, `/init`, `/permissions`,
+  `/memory`, `/resume`, `/clear`, `/help`, and your own commands from `.llamatik/commands/*.md`. They are the same
+  as in the terminal; their output arrives as a message (markdown).
+* The agent's **checklist** (`todo_write`) as the editor's plan view, and **checks** (`--check "<command>"`,
+  run in the editor's terminal after every change) as a tool call whose result the model also sees.
+* **Saved conversations**: each session is saved and listed (`session/list`), and `session/load` shows the
+  history again and carries on where it stopped.
+* Commands in the editor's terminal when it provides one; answering *Always allow* on a command saves it for
+  the project (`.llamatik/permissions.txt`). With `--sandbox` commands run instead in an OS sandbox (no network,
+  writes only inside the project) and not in the editor's terminal.
+* `--planner-model` / `--planner-server`: a second, stronger model that answers while the session is in plan mode.
+* The project map, auto-compact, `LLAMATIK.md` (with `@file` imports), roles from `.llamatik/agents`, and
+  files attached to the prompt (using the editor's unsaved text).
 * `session/cancel` stops the current turn.
 
 The model is loaded (or the server contacted) when the first session is created, so the editor handshake
@@ -83,7 +97,10 @@ Notes:
 
 * stdout carries the protocol and nothing else; diagnostics go to stderr. The ACP SDK
   (`com.agentclientprotocol:acp`, Apache-2.0) is pre-1.0, so its version is pinned and used only by this module.
-* Not supported yet: loading earlier sessions, image and audio prompts, MCP servers passed by the editor.
+* Not supported: image and audio prompts, MCP servers passed by the editor, typing to the agent while it works
+  (ACP has no message mid-turn; the editor queues the next prompt), and settings files (use the flags above).
+* `/undo` restores files through the editor, but a file the agent *created* cannot be deleted through the
+  protocol, so it is only removed from disk when the editor has saved it there.
 
 ## Developing
 

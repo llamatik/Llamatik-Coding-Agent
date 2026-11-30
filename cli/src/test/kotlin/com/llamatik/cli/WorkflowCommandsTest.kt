@@ -4,6 +4,7 @@ import com.google.gson.JsonParser
 import com.llamatik.agent.backends.BackendHandle
 import com.llamatik.agent.backends.InferenceParams
 import com.llamatik.agent.core.backend.AssistantBackend
+import com.llamatik.agent.core.session.SessionStats
 import com.llamatik.agent.core.testing.FakeBackend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

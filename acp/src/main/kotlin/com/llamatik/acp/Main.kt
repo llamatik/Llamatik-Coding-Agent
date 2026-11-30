@@ -36,12 +36,20 @@ fun main(args: Array<String>) {
     System.setOut(System.err)
 
     val tokens = FileTokenStore(File(System.getProperty("user.home"), ".llamatik/cli.properties"))
-    val agent = LlamatikAgent(options) {
+    val planner: (() -> com.llamatik.agent.backends.BackendHandle)? =
+        if (options.plannerModel == null && options.plannerServer == null) null
+        else { {
+            BackendFactory.create(
+                model = options.plannerModel, server = options.plannerServer, params = options.params, tokens = tokens,
+                onWaitingForApproval = { System.err.println("Waiting for the owner of the planner server to approve this device…") },
+            )
+        } }
+    val agent = LlamatikAgent(options, {
         BackendFactory.create(
             model = options.model, server = options.server, params = options.params, tokens = tokens,
             onWaitingForApproval = { System.err.println("Waiting for the owner of the server to approve this device…") },
         )
-    }
+    }, planner)
     // The native model must be released before the process exits (the GPU runtime aborts otherwise), also
     // when the editor simply terminates us.
     Runtime.getRuntime().addShutdownHook(Thread { agent.close() })

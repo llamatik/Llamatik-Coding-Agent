@@ -57,21 +57,22 @@ class AcpAgentTest {
             val done = turn.updates.filterIsInstance<SessionUpdate.ToolCallUpdate>().first { it.status == ToolCallStatus.COMPLETED }
             assertTrue(done.content!!.isNotEmpty())
             // The model saw the editor's unsaved buffer, not the disk.
-            assertTrue(backend.capturedRequests[1].messages.first().content.contains("# Demo (unsaved)"))
+            assertTrue(backend.capturedRequests[1].messages.last().content.contains("# Demo (unsaved)"))
         }
     }
 
     @Test
     fun `an approved edit is shown as a diff and written through the editor`() = test {
         val root = project("Calc.kt" to "fun add(a: Int, b: Int) = a - b\n")
-        val backend = FakeBackend(call("write_file", "path" to "Calc.kt", "content" to "fun add(a: Int, b: Int) = a + b\n"))
+        val backend = FakeBackend(call("write_file", "path" to "Calc.kt", "content" to "fun add(a: Int, b: Int) = a + b\n"), "Fixed add to return the sum of its arguments.")
         AcpConnection.open { AcpConnection.handle(backend) }.use { acp ->
             val editor = FakeEditor(buffers = mutableMapOf("$root/Calc.kt" to "fun add(a: Int, b: Int) = a - b\n"), permissionAnswers = listOf("allow"))
             val turn = acp.newSession(root.path, editor).ask("fix Calc.kt")
             assertEquals(StopReason.END_TURN, turn.response.stopReason)
 
-            val edit = turn.updates.filterIsInstance<SessionUpdate.ToolCall>().single { it.kind == ToolKind.EDIT && it.title.startsWith("Edit") }
-            val diff = edit.content.single() as ToolCallContent.Diff
+            val tool = turn.updates.filterIsInstance<SessionUpdate.ToolCall>().single()
+            assertEquals(ToolKind.EDIT, tool.kind)
+            val diff = turn.updates.filterIsInstance<SessionUpdate.ToolCallUpdate>().flatMap { it.content.orEmpty() }.filterIsInstance<ToolCallContent.Diff>().first()
             assertEquals("$root/Calc.kt", diff.path)
             assertEquals("fun add(a: Int, b: Int) = a - b\n", diff.oldText)
             assertEquals("fun add(a: Int, b: Int) = a + b\n", diff.newText)
@@ -85,7 +86,7 @@ class AcpAgentTest {
     @Test
     fun `a rejected edit writes nothing`() = test {
         val root = project("Calc.kt" to "old\n")
-        val backend = FakeBackend(call("write_file", "path" to "Calc.kt", "content" to "new content\n"))
+        val backend = FakeBackend(call("write_file", "path" to "Calc.kt", "content" to "new content\n"), "I left Calc.kt as it was because you rejected the change.", "Calc.kt stays unchanged since you did not accept the edit.", "No change was made to Calc.kt because the edit was rejected.")
         AcpConnection.open { AcpConnection.handle(backend) }.use { acp ->
             val editor = FakeEditor(buffers = mutableMapOf("$root/Calc.kt" to "old\n"), permissionAnswers = listOf("reject"))
             val turn = acp.newSession(root.path, editor).ask("fix Calc.kt")
@@ -98,8 +99,8 @@ class AcpAgentTest {
     @Test
     fun `--auto-approve applies edits without asking`() = test {
         val root = project("Calc.kt" to "old\n")
-        val backend = FakeBackend(call("write_file", "path" to "Calc.kt", "content" to "new content\n"))
-        AcpConnection.open(AcpOptions(autoApprove = true)) { AcpConnection.handle(backend) }.use { acp ->
+        val backend = FakeBackend(call("write_file", "path" to "Calc.kt", "content" to "new content\n"), "Changed Calc.kt as asked and nothing else.")
+        AcpConnection.open(AcpOptions(autoApprove = true, stateDir = tmp.newFolder("state").toPath())) { AcpConnection.handle(backend) }.use { acp ->
             val editor = FakeEditor(buffers = mutableMapOf("$root/Calc.kt" to "old\n"))
             acp.newSession(root.path, editor).ask("fix Calc.kt")
             assertEquals(1, editor.written.size)
@@ -110,8 +111,8 @@ class AcpAgentTest {
     @Test
     fun `without editor file access the agent reads and writes the disk itself`() = test {
         val root = project("Calc.kt" to "old\n")
-        val backend = FakeBackend(call("write_file", "path" to "Calc.kt", "content" to "new content\n"))
-        AcpConnection.open(AcpOptions(autoApprove = true), capabilities = com.agentclientprotocol.model.ClientCapabilities()) { AcpConnection.handle(backend) }.use { acp ->
+        val backend = FakeBackend(call("write_file", "path" to "Calc.kt", "content" to "new content\n"), "Changed Calc.kt as asked and nothing else.")
+        AcpConnection.open(AcpOptions(autoApprove = true, stateDir = tmp.newFolder("state").toPath()), capabilities = com.agentclientprotocol.model.ClientCapabilities()) { AcpConnection.handle(backend) }.use { acp ->
             val editor = FakeEditor()
             acp.newSession(root.path, editor).ask("fix Calc.kt")
             assertTrue(editor.written.isEmpty())
@@ -128,7 +129,7 @@ class AcpAgentTest {
             val turn = acp.newSession(root.path, editor).ask("run the tests")
             assertEquals(listOf(listOf("./gradlew", "test")), editor.terminalCommands)
             assertEquals("The test run succeeded and everything passed as expected.", turn.message)
-            assertTrue(backend.capturedRequests[1].messages.first().content.contains("BUILD SUCCESSFUL in 3s"))
+            assertTrue(backend.capturedRequests[1].messages.last().content.contains("BUILD SUCCESSFUL in 3s"))
             assertTrue(editor.permissionRequests.single().first!!.contains("./gradlew test"))
         }
     }
@@ -156,7 +157,7 @@ class AcpAgentTest {
                 com.agentclientprotocol.model.ContentBlock.ResourceLink("Util.kt", File(root, "src/Util.kt").toURI().toString()),
             )).toList()
             assertTrue(events.isNotEmpty())
-            assertTrue(backend.capturedRequests.first().systemPrompt.contains("object Util { val unsaved = 1 }"))
+            assertTrue(backend.capturedRequests.first().messages.first().content.contains("object Util { val unsaved = 1 }"))
         }
     }
 

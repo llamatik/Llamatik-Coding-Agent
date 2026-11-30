@@ -155,6 +155,8 @@ class CodingAgent(
     /** A second model for planning: used while [usePlanBackend] says so (its [BackendConfig] is passed to [run] then). */
     private val planBackend: AssistantBackend? = null,
     private val usePlanBackend: () -> Boolean = { false },
+    /** False while changes are not possible (plan mode, a read-only role): the agent is then not pushed to make them. */
+    private val canChange: () -> Boolean = { true },
 ) {
     @Volatile private var mapCache: Pair<Int, String>? = null
 
@@ -190,7 +192,7 @@ class CodingAgent(
         // A request to change code that ends in a description of the change has not been carried out.
         var everActed = false
         var actionNudges = 0
-        val wantsChange = WANTS_CHANGE.containsMatchIn(userPrompt) && !QUESTION.containsMatchIn(userPrompt.trim())
+        val wantsChange = canChange() && WANTS_CHANGE.containsMatchIn(userPrompt) && !QUESTION.containsMatchIn(userPrompt.trim())
 
         while (step < limits.maxSteps) {
             if (control.cancelled) return CodingOutcome.Cancelled

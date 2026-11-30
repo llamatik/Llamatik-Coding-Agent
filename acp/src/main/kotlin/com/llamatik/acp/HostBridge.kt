@@ -16,6 +16,9 @@ import com.llamatik.agent.core.host.NioWorkspaceFiles
 import com.llamatik.agent.core.host.PermissionKind
 import com.llamatik.agent.core.host.PermissionPrompt
 import com.llamatik.agent.core.host.PermissionRequest
+import com.llamatik.agent.core.host.PermissionRules
+import com.llamatik.agent.core.session.ApprovalMode
+import com.llamatik.agent.core.session.WorkState
 import com.llamatik.agent.core.host.ProcessShellRunner
 import com.llamatik.agent.core.host.ShellResult
 import com.llamatik.agent.core.host.ShellRunner
@@ -28,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 // The agent loop is blocking code running on its own threads; the ACP client is suspending RPC.
 // These adapters bridge the two. They never run on the SDK's own threads.
-private fun <T> blocking(block: suspend () -> T): T = runBlocking { block() }
+internal fun <T> blocking(block: suspend () -> T): T = runBlocking { block() }
 
 /**
  * Files through the editor when it offers file access, so the agent sees unsaved buffers and edits go through
@@ -58,13 +61,15 @@ class AcpWorkspaceFiles(
 class AcpShellRunner(
     private val client: ClientSessionOperations,
     private val capabilities: ClientCapabilities,
-    private val fallback: ProcessShellRunner = ProcessShellRunner(),
+    private val fallback: ShellRunner = ProcessShellRunner(),
+    /** False when commands must run in our own (sandboxed) runner even though the editor offers a terminal. */
+    private val useEditorTerminal: Boolean = true,
 ) : ShellRunner {
     private val outputs = ConcurrentHashMap<String, ShellResult>()
     @Volatile private var last: String? = null
 
     override fun run(command: String, cwd: String, timeoutMs: Long): ShellResult {
-        if (!capabilities.terminal) return fallback.run(command, cwd, timeoutMs)
+        if (!capabilities.terminal || !useEditorTerminal) return fallback.run(command, cwd, timeoutMs)
         val started = System.currentTimeMillis()
         val parts = CommandAllowlist.splitCommand(command)
         val result = try {
@@ -97,16 +102,24 @@ class AcpShellRunner(
     override fun lastOutputAny(): ShellResult? = last?.let { outputs[it] } ?: fallback.lastOutputAny()
 }
 
-/** Asks the editor's user (`session/request_permission`); "always" is remembered for the session. */
+/**
+ * Asks the editor's user (`session/request_permission`) unless the session's mode or a saved rule already says
+ * yes. "Always allow" on a command saves it for the project (`.llamatik/permissions.txt`); on anything else it
+ * holds for the session.
+ */
 class AcpPermissionPrompt(
     private val client: ClientSessionOperations,
-    private val autoApprove: Boolean,
+    private val state: WorkState,
+    private val rules: PermissionRules,
 ) : PermissionPrompt {
     private val counter = AtomicInteger()
     private val always = mutableSetOf<PermissionKind>()
 
     override fun confirm(request: PermissionRequest): Decision {
-        if (autoApprove || request.kind in always) return Decision.ALLOW_ONCE
+        if (state.mode == ApprovalMode.AUTO || request.kind in always) return Decision.ALLOW_ONCE
+        if (state.mode == ApprovalMode.EDITS && request.kind == PermissionKind.EDIT) return Decision.ALLOW_ONCE
+        val command = request.subject.takeIf { request.kind == PermissionKind.SHELL && it.isNotBlank() }
+        if (command != null && rules.allows(command)) return Decision.ALLOW_ONCE
         val outcome = runCatching {
             blocking {
                 client.requestPermissions(
@@ -118,7 +131,7 @@ class AcpPermissionPrompt(
                     ),
                     permissions = listOf(
                         PermissionOption(PermissionOptionId("allow"), "Allow", PermissionOptionKind.ALLOW_ONCE),
-                        PermissionOption(PermissionOptionId("always"), "Always allow", PermissionOptionKind.ALLOW_ALWAYS),
+                        PermissionOption(PermissionOptionId("always"), if (command != null) "Always allow this command" else "Always allow", PermissionOptionKind.ALLOW_ALWAYS),
                         PermissionOption(PermissionOptionId("reject"), "Reject", PermissionOptionKind.REJECT_ONCE),
                     ),
                 ).outcome
@@ -126,7 +139,7 @@ class AcpPermissionPrompt(
         }.getOrNull()
         return when ((outcome as? RequestPermissionOutcome.Selected)?.optionId?.value) {
             "allow" -> Decision.ALLOW_ONCE
-            "always" -> { always += request.kind; Decision.ALLOW_ALWAYS }
+            "always" -> { if (command != null) rules.add(command) else always += request.kind; Decision.ALLOW_ALWAYS }
             else -> Decision.DENY
         }
     }

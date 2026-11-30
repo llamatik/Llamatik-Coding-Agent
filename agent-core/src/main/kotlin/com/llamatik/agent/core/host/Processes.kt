@@ -1,10 +1,10 @@
-package com.llamatik.cli
+package com.llamatik.agent.core.host
 
 import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
-/** Runs a program in [dir] and returns its exit code and combined output (-1 and a note when it cannot run or times out). */
-internal object Processes {
+/** Runs a program (a git command, the user's shell line) in [dir] and returns its exit code and combined output (-1 and a note when it cannot run or times out). */
+object Processes {
     data class Result(val exitCode: Int, val output: String, val timedOut: Boolean = false)
 
     fun run(args: List<String>, dir: Path, input: String? = null, timeoutSeconds: Long = 120): Result = try {
