@@ -132,6 +132,8 @@ class CodingAgent(
     private val toolSpecs: List<ToolSpec>,
     private val sources: PromptSources,
     private val limits: CodingLimits = CodingLimits(),
+    /** Extra text for the end of the system prompt, asked for on every request (e.g. plan mode). */
+    private val extraInstructions: () -> String = { "" },
 ) {
     private val toolNames = toolSpecs.map { it.name }.toSet()
 
@@ -318,6 +320,59 @@ class CodingAgent(
             throw e.cause ?: e
         }
     }
+
+
+    // ── One-off requests ─────────────────────────────────────────────────────
+
+    /** One question to the model outside the agent loop (a summary, a commit message). Throws [IllegalStateException] when it fails. */
+    fun ask(system: String, prompt: String, config: BackendConfig, control: RunControl = RunControl()): String {
+        val message = ChatMessage(role = ChatRole.USER, content = prompt)
+        val askConfig = config.copy(
+            temperature = minOf(config.temperature, limits.temperatureCap),
+            maxTokens = outputTokens(config, system.length + prompt.length),
+        )
+        val reply = try {
+            generate(system, listOf(message), askConfig, object : CodingListener {}, control)
+        } catch (e: CancellationException) {
+            throw IllegalStateException("Cancelled.")
+        } catch (e: GenerationFailed) {
+            throw IllegalStateException(e.message ?: "Generation failed")
+        } finally {
+            control.detach()
+        }
+        if (control.cancelled) throw IllegalStateException("Cancelled.")
+        return ToolCallParser.stripThinking(reply).trim()
+    }
+
+    /** What [compact] did: the conversation's size in estimated tokens before and after. */
+    data class CompactResult(val tokensBefore: Int, val tokensAfter: Int)
+
+    /**
+     * Replaces the conversation with a model-written summary, freeing context. [focus] (optional) says what
+     * the summary should keep. The session is only changed when the summary was written.
+     */
+    fun compact(session: ChatSession, config: BackendConfig, focus: String = "", control: RunControl = RunControl()): CompactResult {
+        if (session.messages.size < 2) throw IllegalStateException("Nothing to compact yet.")
+        val system = COMPACT_SYSTEM
+        val transcript = fitHistory(session.messages, system + focus, config).joinToString("\n\n") { m ->
+            val who = when (m.role) { ChatRole.USER -> "USER"; ChatRole.ASSISTANT -> "ASSISTANT"; ChatRole.TOOL -> "TOOL RESULT"; ChatRole.SYSTEM -> "SYSTEM" }
+            "[$who]\n${m.content.substringBefore(HISTORY_FILE_SENTINEL)}"
+        }
+        val prompt = buildString {
+            append("Summarize this conversation between a user and a coding agent.\n\n")
+            if (focus.isNotBlank()) append("Pay special attention to: $focus\n\n")
+            append("<conversation>\n").append(transcript).append("\n</conversation>")
+        }
+        val summary = ask(system, prompt, config, control)
+        if (summary.isBlank()) throw IllegalStateException("The model wrote an empty summary; the conversation was kept.")
+        val before = tokensOf(session.messages.sumOf { it.content.length })
+        session.messages.clear()
+        session.messages += ChatMessage(role = ChatRole.USER, content = "Summary of our conversation so far (earlier messages were compacted to save context):\n\n$summary")
+        session.messages += ChatMessage(role = ChatRole.ASSISTANT, content = "Understood. I will continue from that summary.")
+        return CompactResult(before, tokensOf(session.messages.sumOf { it.content.length }))
+    }
+
+    private fun tokensOf(chars: Int) = Math.ceil(chars / limits.charsPerToken).toInt()
 
     // ── Tool calls ───────────────────────────────────────────────────────────
 
@@ -511,6 +566,7 @@ class CodingAgent(
         appendLine("- Start from what is relevant: list_files for the layout, search_code / search_filenames to locate things, read_file to read them. Read a file before you change it. Do not read a file twice: older tool output is shortened to a summary, which is enough to remember what is where. As soon as you know where to change something, make the change. Make at most 3 tool calls per reply; a long file comes back as a map of its declarations with line numbers: find what you need with search_code (it gives file:line), then read_file with offset and limit. Prefer your project's own source over vendored or third-party directories.")
         appendLine("- Change code with replace_in_file: oldText must be copied EXACTLY from the file (read it first) and be small but unique. Use write_file only to rewrite a whole file and create_file for a new one. The user approves every edit, and you are told the outcome.")
         appendLine("- Never conclude something is missing after one failed search: try other terms, or read the file that most likely contains it, before you answer.")
+        appendLine("- For a task with several steps, keep a checklist with todo_write and update it as you finish steps.")
         appendLine("- After a change, check it when you can (terminal_run with the project's build or test command) and fix what breaks.")
         appendLine("- Keep working with tools until the task is done. Do not ask permission to explore, and do not stop to describe a plan you could simply carry out.")
         appendLine("- If the user asks a question, answer it from the code you have read. If it is a general question or chat, answer directly without tools.")
@@ -544,9 +600,14 @@ class CodingAgent(
         if (rules.isNotBlank()) { appendLine(); append(rules) }
         val memory = sources.memoryPromptBlock()
         if (memory.isNotBlank()) { appendLine(); append(memory) }
+        val extra = extraInstructions()
+        if (extra.isNotBlank()) { appendLine(); append(extra) }
     }
 
     private companion object {
+        const val COMPACT_SYSTEM = "You condense conversations between a user and a coding agent so the work can continue with less context. " +
+            "Write plain text, no tool calls. Keep: the user's goal and requests, decisions made, files read or changed (with paths) and what changed, " +
+            "commands run and their outcome, errors still open, and what remains to do. Leave out pleasantries and file contents that can be read again."
         const val MAX_MALFORMED = 2
         const val MAX_INTENT_NUDGES = 2
         const val INTENT_MAX_CHARS = 500

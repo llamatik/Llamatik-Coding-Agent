@@ -48,6 +48,15 @@ class NioWorkspaceFiles(
         Files.writeString(target, content)
     }
 
+    override fun exists(path: String): Boolean = Files.isRegularFile(toAbsolute(path))
+
+    override fun delete(path: String) {
+        val target = toAbsolute(path)
+        require(target.startsWith(base)) { "Refusing to delete outside the project: $path" }
+        require(!Files.isDirectory(target)) { "Not a file: $path" }
+        Files.deleteIfExists(target)
+    }
+
     override fun searchFilenames(query: String): List<String> {
         if (query.isBlank()) return emptyList()
         return WorkspacePolicy.rankFilenames(allFiles(), query).take(WorkspacePolicy.MAX_SEARCH_RESULTS)

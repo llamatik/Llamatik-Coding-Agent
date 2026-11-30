@@ -17,7 +17,7 @@ class ConfirmingToolExecutor(
         if (call.name == "terminal_run") {
             val command = call.arguments["command"].orEmpty()
             val decision = permissions.confirm(
-                PermissionRequest(PermissionKind.SHELL, "Run `$command`?", "The agent wants to run: $command"),
+                PermissionRequest(PermissionKind.SHELL, "Run `$command`?", "The agent wants to run: $command", subject = command),
             )
             if (decision == Decision.DENY) return ToolResult(call.name, false, "The user declined to run: $command")
         }

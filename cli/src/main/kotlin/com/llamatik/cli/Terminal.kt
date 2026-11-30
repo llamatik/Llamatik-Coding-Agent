@@ -27,6 +27,9 @@ interface Terminal {
     /** A table as printable text; plain aligned columns unless the terminal can draw boxes. */
     fun table(headers: List<String>, rows: List<List<String>>): String = plainTable(headers, rows)
 
+    /** Tab completion: candidates (whole words) for the word being typed; [first] is true for the first word of the line. */
+    fun setCompletions(completions: (word: String, first: Boolean) -> List<String>) {}
+
     /** A live status line for one model request; a no-op when output is not a terminal. */
     fun progress(label: String): Progress = Progress.None
 }
@@ -93,6 +96,18 @@ class SystemTerminal(
         try { TerminalBuilder.builder().system(true).dumb(true).build() } catch (_: Throwable) { null }
     }
 
+    @Volatile private var completions: ((String, Boolean) -> List<String>)? = null
+
+    override fun setCompletions(completions: (word: String, first: Boolean) -> List<String>) { this.completions = completions }
+
+    private val completer = org.jline.reader.Completer { _, line, candidates ->
+        val provider = completions ?: return@Completer
+        for (word in provider(line.word(), line.wordIndex() == 0)) {
+            // A value ending in "/" is a directory: no space after it, so the path can go on.
+            candidates.add(org.jline.reader.Candidate(word, word, null, null, null, null, !word.endsWith("/")))
+        }
+    }
+
     /** JLine editing (arrows, history, Ctrl-R) when a person is typing; plain stdin when piped or scripted. */
     private val lineReader: LineReader? by lazy {
         val jline = jlineTerminal ?: return@lazy null
@@ -100,6 +115,7 @@ class SystemTerminal(
         try {
             LineReaderBuilder.builder()
                 .terminal(jline)
+                .completer(completer)
                 .history(DefaultHistory())
                 .variable(LineReader.HISTORY_FILE, historyFile)
                 .option(LineReader.Option.DISABLE_EVENT_EXPANSION, true) // "!" is ordinary text in prompts

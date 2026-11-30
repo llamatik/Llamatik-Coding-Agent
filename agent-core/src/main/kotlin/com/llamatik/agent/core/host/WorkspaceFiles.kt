@@ -20,6 +20,15 @@ interface WorkspaceFiles {
     /** Writes [content], creating parent directories. */
     fun write(path: String, content: String)
 
+    /**
+     * True when [path] names an existing file. Needed to undo edits (a file the agent created is removed again);
+     * hosts that do not implement it simply cannot tell, and undo then restores content without deleting anything.
+     */
+    fun exists(path: String): Boolean = throw UnsupportedOperationException("exists is not implemented by this host")
+
+    /** Deletes the file at [path]; no error when it is already gone. Used only to undo the creation of a file. */
+    fun delete(path: String): Unit = throw UnsupportedOperationException("delete is not implemented by this host")
+
     /** Filenames matching [query], best matches first (max 50). */
     fun searchFilenames(query: String): List<String>
 

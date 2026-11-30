@@ -41,6 +41,8 @@ data class CliOptions(
     val noAuto: Boolean = false,
     /** What the machine tuning chose, and why (empty when it did not run). */
     val autoNotes: List<String> = emptyList(),
+    /** `--continue`: pick up the latest conversation of this project. */
+    val resume: Boolean = false,
     val help: Boolean = false,
     val version: Boolean = false,
 )
@@ -100,6 +102,7 @@ object CliArgs {
                 "-s", "--server" -> o = o.copy(server = v())
                 "--discover" -> o = o.copy(discover = true)
                 "-p", "--prompt" -> o = o.copy(prompt = v())
+                "-c", "--continue" -> o = o.copy(resume = true)
                 "-C", "--cwd" -> o = o.copy(workDir = Path.of(v()).toAbsolutePath().normalize())
                 "-y", "--yes" -> o = o.copy(yes = true)
                 "--aggressive" -> o = o.copy(aggressive = true)
@@ -133,6 +136,26 @@ object CliArgs {
         return o.copy(params = p, flagOverrides = f, agentFlags = af)
     }
 
+    val HELP = """
+        |Commands:
+        |  /context        how full the context window is
+        |  /compact [what] summarize the conversation to free context (optionally say what to keep)
+        |  /resume [n]     list earlier conversations of this project, or continue number n
+        |  /undo           take back the edits of the last task
+        |  /plan           toggle plan mode: the agent may look but not change anything
+        |  /init           have the agent write LLAMATIK.md (project notes for it)
+        |  /diff, /status  show uncommitted changes / the git status
+        |  /commit         write a commit message for the changes and commit them
+        |  /permissions    commands always allowed in this project
+        |  /memory         show the notes saved with #
+        |  /config         show the settings in effect
+        |  /clear          forget the conversation
+        |  /yes            toggle auto-approve
+        |  /exit           leave
+        |
+        |Also: @path attaches a file (Tab completes), !cmd runs a command and tells the agent, #note remembers a note about the project.
+    """.trimMargin()
+
     val USAGE = """
         |Usage: llamatik [options]
         |
@@ -145,6 +168,7 @@ object CliArgs {
         |
         |Session:
         |  -p, --prompt <text>         run one task and exit (otherwise an interactive session starts)
+        |  -c, --continue              continue the latest conversation of this project
         |  -C, --cwd <dir>             project directory (default: current directory)
         |  -y, --yes                   apply edits and run commands without asking
         |      --aggressive            use the aggressive execution mode
@@ -182,7 +206,7 @@ object CliArgs {
         |  -h, --help                  show this help
         |      --version               show the version
         |
-        |In a session: /help, /config (show settings), /context (context window usage), /clear (forget the conversation), /yes (toggle auto-approve), /exit
+        |In a session: type /help for the commands, @path to attach a file, !cmd to run a command, #note to remember something.
     """.trimMargin()
 }
 

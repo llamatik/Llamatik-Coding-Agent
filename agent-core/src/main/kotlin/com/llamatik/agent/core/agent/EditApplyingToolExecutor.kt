@@ -17,6 +17,8 @@ class EditApplyingToolExecutor(
     private val delegate: ToolExecutor,
     private val env: AgentEnvironment,
     private val editTools: Set<String> = ToolPolicy.DEFAULT_EDIT_TOOLS,
+    /** Told the previous content of every file before an accepted edit overwrites it, so it can be undone. */
+    private val journal: EditJournal? = null,
     /** Shows the change and returns true to apply it. */
     private val review: (EditProposal) -> Boolean,
 ) : ToolExecutor by delegate {
@@ -45,6 +47,7 @@ class EditApplyingToolExecutor(
             return ToolResult(call.name, false, "The user declined this change to ${proposal.filePath}. Do not retry it; ask what they would like instead.")
         }
         return try {
+            journal?.record(proposal.filePath, if (existedBefore(proposal)) proposal.oldContent else null)
             env.files.write(proposal.filePath, proposal.newContent)
             val verb = if (proposal.oldContent.isEmpty()) "Created" else "Updated"
             ToolResult(call.name, true, "$verb ${proposal.filePath}.")
@@ -52,6 +55,10 @@ class EditApplyingToolExecutor(
             ToolResult(call.name, false, "Error: could not write ${proposal.filePath}: ${e.message}")
         }
     }
+
+    /** Whether the file is there before the write. A host that cannot tell is assumed to have it (undo then never deletes). */
+    private fun existedBefore(proposal: EditProposal): Boolean =
+        try { env.files.exists(proposal.filePath) } catch (_: UnsupportedOperationException) { true }
 
     /**
      * A replacement whose oldText is not in the file fails with a generic hint, and a model that cannot see the

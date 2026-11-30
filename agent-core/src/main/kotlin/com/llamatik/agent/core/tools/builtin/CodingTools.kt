@@ -1,5 +1,7 @@
 package com.llamatik.agent.core.tools.builtin
 
+import com.llamatik.agent.core.agent.TodoList
+import com.llamatik.agent.core.agent.TodoWriteTool
 import com.llamatik.agent.core.agent.ToolSpec
 
 /** The tools [com.llamatik.agent.core.agent.CodingAgent] offers the model: a small set it can use reliably. */
@@ -14,11 +16,12 @@ object CodingTools {
         ToolSpec("create_file", "Create a new file.", "path, content"),
         ToolSpec("git_status", "Show the working tree status."),
         ToolSpec("git_diff", "Show the uncommitted changes."),
+        ToolSpec("todo_write", "Keep a checklist for a task with several steps. Send the whole list each time, one item per line: [ ] to do, [~] in progress, [x] done.", "todos"),
         ToolSpec("terminal_run", "Run a build or test command, for example ./gradlew test.", "command"),
     )
 
     /** Instances of the tools above, for a [ToolListExecutor]. */
-    fun tools() = BuiltinTools.all()
+    fun tools(todos: TodoList = TodoList()) = BuiltinTools.all()
         .filter { tool -> specs.any { it.name == tool.name } }
-        .map { if (it.name == "search_code") SearchCodeLinesTool() else it }
+        .map { if (it.name == "search_code") SearchCodeLinesTool() else it } + TodoWriteTool(todos)
 }

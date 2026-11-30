@@ -78,6 +78,25 @@ cli/build/install/llamatik/bin/llamatik -m model.gguf -p "Explain this project"
 
 For editors, point your ACP client at `acp/build/install/llamatik-acp/bin/llamatik-acp` (same `--model` / `--server` options).
 
+### Commands in a session
+
+| Command | What it does |
+|---|---|
+| `/context` | How full the context window is, by category |
+| `/compact [what to keep]` | Summarize the conversation to free context |
+| `/resume [n]` | List earlier conversations of this project, or continue number *n* (`llamatik --continue` picks up the latest) |
+| `/undo` | Take back the edits of the last task (edits made by commands are not undone) |
+| `/plan` | Plan mode: the agent can read and search but not edit or run anything |
+| `/init` | Have the agent write `LLAMATIK.md`, the project notes it reads every time |
+| `/diff`, `/status` | Uncommitted changes and git status |
+| `/commit` | The model writes a commit message; you approve it and it commits |
+| `/permissions` | Commands always allowed in this project (`add`, `remove <n>`) |
+| `/memory` | Notes saved with `#` |
+
+Also: `@path` attaches a file (Tab completes paths and commands), `!cmd` runs a command and tells the agent about it, and `#note` saves a note to `.llamatik/memory.md` for this project. When asked to approve a command, answer `p` to always allow it in this project (saved in `.llamatik/permissions.txt`). The agent keeps a checklist for multi-step tasks and shows it as it works.
+
+**Your own commands:** put a prompt in `.llamatik/commands/<name>.md` (in the project) or `~/.llamatik/commands/` and run it as `/<name> arguments`; `$ARGUMENTS` in the file is replaced by what you type after the name. Conversations are saved in `~/.llamatik/sessions/`.
+
 ### Settings file
 
 Like Claude Code, the CLI reads JSON settings files; later ones win, and command-line flags win over all of them:

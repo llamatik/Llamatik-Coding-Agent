@@ -31,11 +31,18 @@ class FilePromptSources(
         return ""
     }
 
-    override fun memoryPromptBlock(): String = ""
+    /** Notes the user saved with `#` in the terminal (`.llamatik/memory.md`); the newest are kept when it grows long. */
+    override fun memoryPromptBlock(): String {
+        val text = runCatching { env.files.read(MEMORY_FILE) }.getOrNull()?.trim()
+        if (text.isNullOrBlank()) return ""
+        return "Notes from the user ($MEMORY_FILE):\n${text.takeLast(MAX_MEMORY_CHARS)}\n"
+    }
     override fun aggressiveMode(): Boolean = aggressive
 
     companion object {
         val INSTRUCTION_FILES = listOf("LLAMATIK.md", "AGENTS.md")
         const val MAX_INSTRUCTION_CHARS = 2_000
+        const val MEMORY_FILE = ".llamatik/memory.md"
+        const val MAX_MEMORY_CHARS = 1_500
     }
 }

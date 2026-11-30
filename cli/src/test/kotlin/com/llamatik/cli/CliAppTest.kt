@@ -26,8 +26,11 @@ class CliAppTest {
     private fun handle(backend: AssistantBackend) =
         BackendHandle(backend, InferenceParams(contextSize = 4096, maxTokens = 512, threads = 1).toConfig("fake"), "fake backend")
 
+    /** Each test keeps conversations and commands in its own folder, never in the real ~/.llamatik. */
+    private val state by lazy { tmp.newFolder("state").toPath() }
+
     private fun app(options: CliOptions, terminal: Terminal, backend: AssistantBackend) =
-        CliApp(options, terminal) { handle(backend) }
+        CliApp(options, terminal, state) { handle(backend) }
 
     private fun project(vararg files: Pair<String, String>): File {
         val root = tmp.newFolder("project")
@@ -210,6 +213,174 @@ class CliAppTest {
         assertTrue(t.out.contains("Cancelled."))
         assertFalse("nothing is running any more", app.cancelCurrent())
     }
+
+    // ── Slash commands ───────────────────────────────────────────────────────
+
+    @Test
+    fun `compact replaces the conversation with a summary the next task sees`() {
+        val root = project("README.md" to "# Demo\n")
+        val backend = FakeBackend("The project is a demo.", "SUMMARY: the user asked what the project is; it is a demo.", "Yes, still a demo.")
+        val t = ScriptedTerminal("what is this?", "/compact", "and now?", "/exit")
+        assertEquals(0, app(CliOptions(workDir = root.toPath()), t, backend).run())
+        assertTrue(t.out.contains("Compacted the conversation"))
+        val last = backend.capturedRequests.last().messages
+        assertTrue(last.any { it.content.contains("SUMMARY: the user asked") })
+        assertFalse("the old turn is gone", last.any { it.content == "what is this?" })
+    }
+
+    @Test
+    fun `a conversation can be resumed in a later session`() {
+        val root = project("README.md" to "# Demo\n")
+        val first = FakeBackend("It is a demo.")
+        app(CliOptions(workDir = root.toPath()), ScriptedTerminal("what is this?", "/exit"), first).run()
+        val second = FakeBackend("Still a demo.")
+        val t = ScriptedTerminal("and what else?", "/exit")
+        app(CliOptions(workDir = root.toPath(), resume = true), t, second).run()
+        assertTrue(t.out.contains("Resumed"))
+        assertTrue(second.capturedRequests[0].messages.any { it.content == "what is this?" })
+    }
+
+    @Test
+    fun `resume lists earlier conversations and picks one by number`() {
+        val root = project("README.md" to "# Demo\n")
+        app(CliOptions(workDir = root.toPath()), ScriptedTerminal("first question", "/exit"), FakeBackend("a1")).run()
+        app(CliOptions(workDir = root.toPath()), ScriptedTerminal("second question", "/exit"), FakeBackend("a2")).run()
+        val backend = FakeBackend("a3")
+        val t = ScriptedTerminal("/resume", "/resume 2", "next", "/exit")
+        app(CliOptions(workDir = root.toPath()), t, backend).run()
+        assertTrue(t.out.contains("1. second question"))
+        assertTrue(t.out.contains("2. first question"))
+        assertTrue(backend.capturedRequests[0].messages.any { it.content == "first question" })
+    }
+
+    @Test
+    fun `undo puts back what the last task changed and removes what it created`() {
+        val root = project("src/Calc.kt" to "old\n")
+        val backend = FakeBackend(
+            call("write_file", "path" to "src/Calc.kt", "content" to "new\n"),
+            call("create_file", "path" to "src/New.kt", "content" to "class New\n"),
+            "Done.",
+        )
+        val t = ScriptedTerminal("change things", "/undo", "/undo", "/exit")
+        app(CliOptions(workDir = root.toPath(), yes = true), t, backend).run()
+        assertEquals("old\n", File(root, "src/Calc.kt").readText())
+        assertFalse(File(root, "src/New.kt").exists())
+        assertTrue(t.out.contains("Undid the edits"))
+        assertTrue(t.out.contains("No edits to undo."))
+    }
+
+    @Test
+    fun `plan mode lets the agent look but not change anything`() {
+        val root = project("src/Calc.kt" to "old\n")
+        val backend = FakeBackend(call("write_file", "path" to "src/Calc.kt", "content" to "new\n"), "Plan: 1. change Calc.")
+        val t = ScriptedTerminal("/plan", "fix calc", "/exit")
+        app(CliOptions(workDir = root.toPath(), yes = true), t, backend).run()
+        assertEquals("old\n", File(root, "src/Calc.kt").readText())
+        assertTrue(backend.capturedRequests[1].messages.last().content.contains("plan mode is on"))
+        assertTrue(t.prompts.any { it.contains("[plan]") })
+    }
+
+    @Test
+    fun `the todo list is shown as the agent updates it`() {
+        val root = project("README.md" to "# Demo\n")
+        val backend = FakeBackend(call("todo_write", "todos" to "[x] read\n[~] edit\n[ ] test"), "All planned.")
+        val t = ScriptedTerminal()
+        app(CliOptions(prompt = "do a thing", workDir = root.toPath()), t, backend).run()
+        assertTrue(t.out.contains("☒ read"))
+        assertTrue(t.out.contains("◐ edit"))
+        assertTrue(t.out.contains("☐ test"))
+    }
+
+    @Test
+    fun `a note typed with hash is saved and reaches the next request`() {
+        val root = project("README.md" to "# Demo\n")
+        val backend = FakeBackend("ok")
+        val t = ScriptedTerminal("#tests run with ./gradlew test", "hello", "/memory", "/exit")
+        app(CliOptions(workDir = root.toPath()), t, backend).run()
+        assertTrue(File(root, ".llamatik/memory.md").readText().contains("tests run with ./gradlew test"))
+        assertTrue(backend.capturedRequests[0].systemPrompt.contains("tests run with ./gradlew test"))
+        assertTrue(t.out.contains("- tests run with ./gradlew test"))
+    }
+
+    @Test
+    fun `a command in dot llamatik commands runs as a prompt with its arguments`() {
+        val root = project(".llamatik/commands/review.md" to "# Review code\nPlease review \$ARGUMENTS for bugs.")
+        val backend = FakeBackend("Looks fine.")
+        val t = ScriptedTerminal("/help", "/review src/Calc.kt", "/exit")
+        app(CliOptions(workDir = root.toPath()), t, backend).run()
+        assertTrue(t.out.contains("/review"))
+        assertTrue(t.out.contains("Review code"))
+        assertTrue(backend.capturedRequests[0].messages.last().content.contains("Please review src/Calc.kt for bugs."))
+    }
+
+    @Test
+    fun `bang runs a command and tells the agent`() {
+        val root = project("README.md" to "# Demo\n")
+        val backend = FakeBackend("I see.")
+        val t = ScriptedTerminal("!echo from-the-shell", "what happened?", "/exit")
+        app(CliOptions(workDir = root.toPath()), t, backend).run()
+        assertTrue(t.out.contains("from-the-shell"))
+        assertTrue(backend.capturedRequests[0].messages.any { it.content.contains("from-the-shell") })
+    }
+
+    @Test
+    fun `answering p saves the command so it is not asked again`() {
+        val root = project("README.md" to "# Demo\n")
+        val run = call("terminal_run", "command" to "./gradlew test")
+        val backend = FakeBackend(run, "ran it.", run, "ran it again.")
+        val t = ScriptedTerminal("p")
+        app(CliOptions(prompt = "run it", workDir = root.toPath()), t, backend).run()
+        assertTrue(File(root, ".llamatik/permissions.txt").readText().contains("shell: ./gradlew test"))
+        val again = ScriptedTerminal() // no answers: a question would be declined
+        val second = FakeBackend(run, "ran it.")
+        app(CliOptions(prompt = "run it", workDir = root.toPath()), again, second).run()
+        assertTrue(again.prompts.isEmpty())
+        assertTrue(second.capturedRequests[1].messages.last().content.contains("Exit code"))
+    }
+
+    @Test
+    fun `permissions can be added listed and removed`() {
+        val root = project("README.md" to "# Demo\n")
+        val t = ScriptedTerminal("/permissions add ./gradlew test", "/permissions", "/permissions remove 1", "/permissions", "/exit")
+        app(CliOptions(workDir = root.toPath()), t, FakeBackend()).run()
+        assertTrue(t.out.contains("1. ./gradlew test"))
+        assertTrue(t.out.contains("Removed rule 1."))
+        assertTrue(t.out.contains("No saved rules."))
+    }
+
+    @Test
+    fun `status and diff report on the repository`() {
+        val root = project("a.txt" to "one\n")
+        fun git(vararg a: String) = ProcessBuilder("git", *a).directory(root).redirectErrorStream(true).start().also { it.inputStream.readBytes(); it.waitFor() }
+        git("init", "-q"); git("-c", "user.email=t@t", "-c", "user.name=t", "add", "-A"); git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init")
+        File(root, "a.txt").writeText("two\n")
+        val t = ScriptedTerminal("/status", "/diff", "/exit")
+        app(CliOptions(workDir = root.toPath()), t, FakeBackend()).run()
+        assertTrue(t.out.contains("Modified:"))
+        assertTrue(t.out.contains("+two"))
+    }
+
+    @Test
+    fun `commit writes the message with the model and commits after approval`() {
+        val root = project("a.txt" to "one\n")
+        fun git(vararg a: String) = ProcessBuilder("git", "-c", "user.email=t@t", "-c", "user.name=t", *a).directory(root).redirectErrorStream(true).start().also { it.inputStream.readBytes(); it.waitFor() }
+        git("init", "-q"); git("add", "-A"); git("commit", "-q", "-m", "init")
+        File(root, "a.txt").writeText("two\n")
+        val t = ScriptedTerminal("/commit", "y", "/exit")
+        val code = app(CliOptions(workDir = root.toPath()), t, FakeBackend("Change a.txt to two")).run()
+        assertEquals(0, code)
+        val log = ProcessBuilder("git", "log", "--format=%s", "-1").directory(root).start().inputStream.readBytes().toString(Charsets.UTF_8).trim()
+        assertEquals("Change a.txt to two", log)
+    }
+
+    @Test
+    fun `tab completion offers commands and project files`() {
+        val root = project("src/Calc.kt" to "x", "src/Main.kt" to "y", "build/out.txt" to "z", "README.md" to "r")
+        assertEquals(listOf("@src/Calc.kt", "@src/Main.kt"), FileCompletion.complete(root.toPath(), "@src/", emptySet()))
+        assertEquals(listOf("@src/"), FileCompletion.complete(root.toPath(), "@s", emptySet()))
+        assertTrue(FileCompletion.complete(root.toPath(), "@", emptySet()).none { it.startsWith("@build") })
+        assertTrue(FileCompletion.complete(root.toPath(), "@../", emptySet()).isEmpty())
+    }
 }
 
 class CliConfigCommandTest {
@@ -227,4 +398,5 @@ class CliConfigCommandTest {
         assertTrue(t.out.contains("/x/settings.json"))
         assertTrue(t.out.contains("unknown setting \"modle\""))
     }
+
 }

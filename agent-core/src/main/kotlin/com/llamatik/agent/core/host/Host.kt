@@ -14,6 +14,8 @@ data class PermissionRequest(
     val kind: PermissionKind,
     val title: String,
     val detail: String = "",
+    /** What exactly is asked about (the command to run), for hosts that remember approvals. */
+    val subject: String = "",
 )
 
 enum class Decision { ALLOW_ONCE, ALLOW_ALWAYS, DENY }
