@@ -172,7 +172,7 @@ class CliApp(
             val view = if (json == null) TerminalView() else null
             val listener = StatsRecorder(stats, json ?: view!!)
             current.set(control)
-            val steering = if (options.prompt == null) terminal.steering(control::steer) else AutoCloseable {}
+            val steering = if (options.prompt == null) terminal.steering(control::steer, control::cancel) else AutoCloseable {}
             val started = System.nanoTime()
             var failure: String? = null
             val outcome = try {

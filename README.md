@@ -129,7 +129,7 @@ tools: read_file, search_code, list_files
 You review code. Report problems with file and line; never change anything.
 ```
 
-`/agent reviewer` applies the instructions and refuses every tool outside `tools`. **Typing while it works:** what you type and send with Enter is passed to the agent before its next step. **Imports:** a line `@docs/style.md` in `LLAMATIK.md` is replaced by that file.
+`/agent reviewer` applies the instructions and refuses every tool outside `tools`. **While it works:** Esc (or Ctrl-C) stops the task; Esc first clears a half-typed message. What you type and send with Enter is passed to the agent before its next step. **Imports:** a line `@docs/style.md` in `LLAMATIK.md` is replaced by that file.
 
 ### Settings file
 

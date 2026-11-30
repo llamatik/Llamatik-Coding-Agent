@@ -285,7 +285,7 @@ class WorkflowCommandsTest {
         val root = project("A.kt" to "x")
         val backend = FakeBackend(call("read_file", "path" to "A.kt"), "Done.")
         val t = object : ScriptedTerminal("go on", "/exit") {
-            override fun steering(onMessage: (String) -> Unit): AutoCloseable { onMessage("and keep it short"); return AutoCloseable {} }
+            override fun steering(onMessage: (String) -> Unit, onCancel: () -> Unit): AutoCloseable { onMessage("and keep it short"); return AutoCloseable {} }
         }
         app(CliOptions(workDir = root.toPath()), t, backend).run()
         assertTrue(backend.capturedRequests[0].messages.any { it.content.contains("and keep it short") })
@@ -318,5 +318,65 @@ class WorkflowCommandsTest {
         assertEquals(1, stats.requests); assertEquals(40L, stats.generatedTokens); assertEquals(1200L, stats.promptTokens)
         assertTrue(stats.tokensPerSecond > 0)
         assertTrue(stats.render().contains("Generated: 40 tokens"))
+    }
+
+    @Test
+    fun `pressing escape while it works stops the task`() {
+        val root = project("A.kt" to "x")
+        val backend = FakeBackend(call("read_file", "path" to "A.kt"), "Never reached.")
+        val t = object : ScriptedTerminal("go on", "/exit") {
+            override fun steering(onMessage: (String) -> Unit, onCancel: () -> Unit): AutoCloseable { onCancel(); return AutoCloseable {} }
+        }
+        app(CliOptions(workDir = root.toPath()), t, backend).run()
+        assertTrue(t.out.contains("Cancelled."))
+        assertFalse(t.out.contains("Never reached."))
+    }
+
+    // ── The keys behind it ───────────────────────────────────────────────────
+
+    private class Keys {
+        val messages = mutableListOf<String>(); var cancels = 0; var typed = ""
+        val input = SteeringInput({ messages += it }, { cancels++ }, { typed = it })
+        /** Feeds [keys]; the bytes after an Esc are the next ones of the sequence, and when none are left nothing arrives. */
+        fun press(vararg keys: Int) {
+            val queue = ArrayDeque(keys.toList())
+            while (queue.isNotEmpty()) input.key(queue.removeFirst()) { _ -> queue.removeFirstOrNull() ?: -2 }
+        }
+    }
+
+    @Test
+    fun `a lone escape cancels but arrow keys and alt keys do not`() {
+        val k = Keys()
+        k.press(27)
+        assertEquals(1, k.cancels)
+        k.press(27, '['.code, 'A'.code)            // up arrow
+        k.press(27, 'O'.code, 'H'.code)            // home
+        k.press(27, '['.code, '1'.code, ';'.code, '5'.code, 'C'.code) // ctrl+right
+        k.press(27, 'b'.code)                      // alt+b
+        assertEquals("none of those cancel", 1, k.cancels)
+        assertEquals("and none of them typed anything", "", k.typed)
+        k.press(27, 27)
+        assertEquals("Esc Esc cancels", 2, k.cancels)
+    }
+
+    @Test
+    fun `escape clears a half-typed message before it cancels`() {
+        val k = Keys()
+        k.press('h'.code, 'i'.code)
+        assertEquals("hi", k.typed)
+        k.press(27)
+        assertEquals("", k.typed); assertEquals(0, k.cancels)
+        k.press(27)
+        assertEquals(1, k.cancels)
+    }
+
+    @Test
+    fun `typing sends on enter and backspace edits`() {
+        val k = Keys()
+        k.press('a'.code, 'b'.code, 'c'.code, 127, 'd'.code, 13)
+        assertEquals(listOf("abd"), k.messages)
+        k.press(13, ' '.code, 13)
+        assertEquals("empty lines send nothing", 1, k.messages.size)
+        assertEquals("", k.typed)
     }
 }

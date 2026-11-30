@@ -31,10 +31,10 @@ interface Terminal {
     fun setCompletions(completions: (word: String, first: Boolean) -> List<String>) {}
 
     /**
-     * While a task runs, lines the user types are passed to [onMessage] (the agent reads them before its next step).
-     * Close the result when the task ends. A no-op unless a person is at a terminal.
+     * While a task runs, lines the user types are passed to [onMessage] (the agent reads them before its next step)
+     * and the Esc key calls [onCancel]. Close the result when the task ends. A no-op unless a person is at a terminal.
      */
-    fun steering(onMessage: (String) -> Unit): AutoCloseable = AutoCloseable {}
+    fun steering(onMessage: (String) -> Unit, onCancel: () -> Unit): AutoCloseable = AutoCloseable {}
 
     /** A live status line for one model request; a no-op when output is not a terminal. */
     fun progress(label: String): Progress = Progress.None
@@ -154,32 +154,20 @@ class SystemTerminal(
     override fun progress(label: String): Progress =
         if (interactive && color) SpinnerProgress(out, label).also { spinner = it } else Progress.None
 
-    override fun steering(onMessage: (String) -> Unit): AutoCloseable {
+    override fun steering(onMessage: (String) -> Unit, onCancel: () -> Unit): AutoCloseable {
         val none = AutoCloseable {}
         if (!interactive || !color) return none
         val jline = jlineTerminal ?: return none
         val saved = try { jline.enterRawMode() } catch (_: Throwable) { return none }
         val running = java.util.concurrent.atomic.AtomicBoolean(true)
         val thread = Thread {
-            val typed = StringBuilder()
-            var skip = 0 // the rest of an escape sequence (arrow keys and the like)
             val reader = jline.reader()
+            val input = SteeringInput(onMessage, onCancel) { spinner?.typed = it }
             while (running.get()) {
                 val c = try { reader.read(100L) } catch (_: Throwable) { break }
                 if (c == -2) continue // nothing typed in this tenth of a second
                 if (c < 0) break
-                when {
-                    skip > 0 -> { skip--; if (skip == 1 && c !in 'A'.code..'Z'.code && c != '['.code && c != 'O'.code) skip = 0 }
-                    c == 27 -> skip = 2
-                    c == '\n'.code || c == '\r'.code -> {
-                        val message = typed.toString().trim()
-                        typed.setLength(0)
-                        if (message.isNotEmpty()) onMessage(message)
-                    }
-                    c == 127 || c == 8 -> if (typed.isNotEmpty()) typed.setLength(typed.length - 1)
-                    c >= 32 -> typed.append(c.toChar())
-                }
-                spinner?.typed = typed.toString()
+                try { input.key(c) { wait -> reader.read(wait) } } catch (_: Throwable) { break }
             }
         }.apply { isDaemon = true; name = "llamatik-steering"; start() }
         return AutoCloseable {

@@ -194,6 +194,7 @@ object CliArgs {
         |  /yes            toggle auto-approve
         |  /exit           leave
         |
+        |While the agent works: Esc (or Ctrl-C) stops it; type and press Enter to tell it something.
         |Also: @path attaches a file (Tab completes), !cmd runs a command and tells the agent, #note remembers a note about the project.
     """.trimMargin()
 
