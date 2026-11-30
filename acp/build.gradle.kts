@@ -15,7 +15,6 @@ dependencies {
     implementation(project(":backends"))
     // Pre-1.0 and released often: pinned, and only this module depends on it.
     implementation(libs.acp)
-    runtimeOnly(libs.gson)
     // The SDK logs through kotlin-logging/SLF4J and ships no backend. slf4j-simple writes to stderr, which
     // matters: stdout carries the protocol.
     runtimeOnly(libs.slf4j.simple)
@@ -23,7 +22,6 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(testFixtures(project(":agent-core")))
     testImplementation(testFixtures(project(":backends")))
-    testImplementation(libs.gson)
 }
 
 application {

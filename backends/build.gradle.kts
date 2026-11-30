@@ -18,14 +18,13 @@ dependencies {
     // Server discovery (mDNS). Everything else is plain JDK: the plugin runs on the IDE's own coroutines, ktor
     // and serialization, and the Llamatik network library (ktor 3.6, coroutines 1.11) cannot run on those.
     implementation(libs.jmdns)
-    // Gson comes with the IDE platform, so it must not be bundled into the plugin: compile-only here, and
-    // added explicitly by the command-line applications.
-    compileOnly(libs.gson)
+    // Gson is a normal runtime dependency of the server client. The IDE plugin ships its own copy, so it
+    // excludes com.google.code.gson:gson when depending on this artifact.
+    implementation(libs.gson)
 
     testFixturesApi(project(":agent-core"))
-    testFixturesCompileOnly(libs.gson)
+    testFixturesImplementation(libs.gson)
     testImplementation(libs.junit)
-    testImplementation(libs.gson)
 }
 
 tasks.test {
