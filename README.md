@@ -45,6 +45,8 @@ The agent behind [Llamatik Code](https://plugins.jetbrains.com/plugin/31304), ex
 | `cli` | `llamatik`: terminal agent. | distribution archive |
 | `acp` | `llamatik-acp`: Agent Client Protocol agent over stdio (Zed, JetBrains, Neovim, ...). | distribution archive |
 
+`agent-backends` depends on Gson at runtime; an IDE plugin that ships its own copy should exclude `com.google.code.gson:gson`.
+
 `agent-core` and `backends` must stay free of `com.intellij` and of coroutines/ktor/serialization (they run inside
 IDE plugins whose classloaders ship older copies of those). See [docs/agent-core-extraction.md](docs/agent-core-extraction.md) for the design and [docs/command-line-and-acp.md](docs/command-line-and-acp.md) for the CLI and ACP guide.
 
@@ -77,6 +79,8 @@ cli/build/install/llamatik/bin/llamatik -m model.gguf -p "Explain this project"
 ```
 
 For editors, point your ACP client at `acp/build/install/llamatik-acp/bin/llamatik-acp` (same `--model` / `--server` options). It offers the same modes, slash commands, checklist, checks and saved conversations as the terminal; see [docs/command-line-and-acp.md](docs/command-line-and-acp.md).
+
+With `--server` the agent uses the text model loaded on the server (same client as the IntelliJ plugin: discovery, device approval, resumable streaming). Local model and server cannot be mixed in one session.
 
 ### Commands in a session
 

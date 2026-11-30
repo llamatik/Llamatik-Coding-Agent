@@ -29,6 +29,10 @@ Inference options (both commands): `--temperature`, `--max-tokens`, `--context`,
 
 > Traffic to a server is plain HTTP and is not encrypted. Only use servers you trust on a network you trust.
 
+With a server, the agent uses whichever text model is loaded there (the CLI cannot pick or load another), you cannot
+switch between a local model and a server inside a session, and automatic tuning to your machine does not run. The
+server client is the same one the IDE plugin uses.
+
 ## `llamatik` (terminal)
 
 ```
