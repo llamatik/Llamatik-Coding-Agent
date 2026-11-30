@@ -35,8 +35,19 @@ fun main(args: Array<String>) {
             ServerPicker.Result.Cancelled -> exitProcess(130)
         }
     }
+    if (options.prompt != null && !options.help && !options.version) {
+        options = options.copy(stdin = PipedInput.read(System.`in`, console = System.console() != null, force = options.forceStdin))
+    }
     val tokens = FileTokenStore(File(System.getProperty("user.home"), ".llamatik/cli.properties"))
-    val app = CliApp(options, terminal) {
+    val planner: (() -> com.llamatik.agent.backends.BackendHandle)? =
+        if (options.plannerModel == null && options.plannerServer == null) null
+        else { {
+            BackendFactory.create(
+                model = options.plannerModel, server = options.plannerServer, params = options.params, tokens = tokens,
+                onWaitingForApproval = { terminal.println("Waiting for the owner of the planner server to approve this device…") },
+            )
+        } }
+    val app = CliApp(options, terminal, plannerFactory = planner) {
         BackendFactory.create(
             model = options.model, server = options.server, params = options.params, tokens = tokens,
             onWaitingForApproval = { terminal.println("Waiting for the owner of the server to approve this device…") },

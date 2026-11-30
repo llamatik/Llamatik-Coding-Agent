@@ -30,6 +30,12 @@ interface Terminal {
     /** Tab completion: candidates (whole words) for the word being typed; [first] is true for the first word of the line. */
     fun setCompletions(completions: (word: String, first: Boolean) -> List<String>) {}
 
+    /**
+     * While a task runs, lines the user types are passed to [onMessage] (the agent reads them before its next step).
+     * Close the result when the task ends. A no-op unless a person is at a terminal.
+     */
+    fun steering(onMessage: (String) -> Unit): AutoCloseable = AutoCloseable {}
+
     /** A live status line for one model request; a no-op when output is not a terminal. */
     fun progress(label: String): Progress = Progress.None
 }
@@ -39,8 +45,8 @@ interface Terminal {
  * receives the number of tokens generated so far. [pause] runs [block] (which prints) without garbling the line.
  */
 interface Progress : AutoCloseable {
-    /** Estimated size of the prompt being read, in tokens. */
-    fun context(promptTokens: Long) {}
+    /** Estimated size of the prompt being read, in tokens, and the size of the model's window (0 when unknown). */
+    fun context(promptTokens: Long, windowTokens: Long) {}
     fun update(done: Long)
     fun pause(block: () -> Unit)
     override fun close()
@@ -143,8 +149,46 @@ class SystemTerminal(
         }
     }
 
+    @Volatile private var spinner: SpinnerProgress? = null
+
     override fun progress(label: String): Progress =
-        if (interactive && color) SpinnerProgress(out, label) else Progress.None
+        if (interactive && color) SpinnerProgress(out, label).also { spinner = it } else Progress.None
+
+    override fun steering(onMessage: (String) -> Unit): AutoCloseable {
+        val none = AutoCloseable {}
+        if (!interactive || !color) return none
+        val jline = jlineTerminal ?: return none
+        val saved = try { jline.enterRawMode() } catch (_: Throwable) { return none }
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val thread = Thread {
+            val typed = StringBuilder()
+            var skip = 0 // the rest of an escape sequence (arrow keys and the like)
+            val reader = jline.reader()
+            while (running.get()) {
+                val c = try { reader.read(100L) } catch (_: Throwable) { break }
+                if (c == -2) continue // nothing typed in this tenth of a second
+                if (c < 0) break
+                when {
+                    skip > 0 -> { skip--; if (skip == 1 && c !in 'A'.code..'Z'.code && c != '['.code && c != 'O'.code) skip = 0 }
+                    c == 27 -> skip = 2
+                    c == '\n'.code || c == '\r'.code -> {
+                        val message = typed.toString().trim()
+                        typed.setLength(0)
+                        if (message.isNotEmpty()) onMessage(message)
+                    }
+                    c == 127 || c == 8 -> if (typed.isNotEmpty()) typed.setLength(typed.length - 1)
+                    c >= 32 -> typed.append(c.toChar())
+                }
+                spinner?.typed = typed.toString()
+            }
+        }.apply { isDaemon = true; name = "llamatik-steering"; start() }
+        return AutoCloseable {
+            running.set(false)
+            runCatching { thread.join(500) }
+            spinner?.typed = ""
+            runCatching { jline.setAttributes(saved) }
+        }
+    }
 
     override fun style(kind: Style, text: String): String {
         if (!color) return text
@@ -164,6 +208,9 @@ class SystemTerminal(
 private class SpinnerProgress(private val out: PrintStream, private val label: String) : Progress {
     private val started = System.nanoTime()
     @Volatile private var promptTokens = 0L
+    @Volatile private var windowTokens = 0L
+    /** What the user is typing for the agent while it works; shown after the status. */
+    @Volatile var typed = ""
     @Volatile private var generated = 0L
     @Volatile private var firstTokenAt = 0L
     @Volatile private var running = true
@@ -172,7 +219,7 @@ private class SpinnerProgress(private val out: PrintStream, private val label: S
 
     init { ticker.start() }
 
-    override fun context(promptTokens: Long) { this.promptTokens = promptTokens }
+    override fun context(promptTokens: Long, windowTokens: Long) { this.promptTokens = promptTokens; this.windowTokens = windowTokens }
 
     override fun update(done: Long) {
         if (done > 0 && firstTokenAt == 0L) firstTokenAt = System.nanoTime()
@@ -207,14 +254,17 @@ private class SpinnerProgress(private val out: PrintStream, private val label: S
         val elapsed = (now - started) / 1_000_000_000
         val time = "%d:%02d".format(java.util.Locale.ROOT, elapsed / 60, elapsed % 60)
         val detail = if (generated == 0L) {
-            if (promptTokens > 0) "reading ${compact(promptTokens)} tokens of context" else "thinking"
+            if (promptTokens > 0) "reading ${compact(promptTokens)} tokens of context" + percent() else "thinking"
         } else {
             val seconds = (now - firstTokenAt) / 1e9
             val speed = if (seconds >= 0.5) " · %.1f tok/s".format(java.util.Locale.ROOT, generated / seconds) else ""
             "writing · $generated tokens$speed"
         }
-        return "\u001B[36m$spinner\u001B[0m $label · $detail · \u001B[2m$time\u001B[0m"
+        val typing = if (typed.isEmpty()) "" else " · \u001B[1m›\u001B[0m ${typed.takeLast(60)}"
+        return "\u001B[36m$spinner\u001B[0m $label · $detail · \u001B[2m$time\u001B[0m$typing"
     }
+
+    private fun percent() = if (windowTokens > 0) " (${promptTokens * 100 / windowTokens}% of the window)" else ""
 
     private fun compact(n: Long) = if (n >= 1000) "%.1fK".format(java.util.Locale.ROOT, n / 1000.0) else n.toString()
 

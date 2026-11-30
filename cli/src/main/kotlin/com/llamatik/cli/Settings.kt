@@ -55,6 +55,8 @@ data class AgentOverrides(
     val outputReserveShare: Double? = null,
     val maxExploreSteps: Int? = null,
     val maxReReads: Int? = null,
+    val repoMapChars: Int? = null,
+    val autoCompactAt: Double? = null,
 ) {
     fun applyTo(l: CodingLimits) = l.copy(
         maxSteps = maxSteps ?: l.maxSteps, maxToolCallsPerStep = maxToolCallsPerStep ?: l.maxToolCallsPerStep,
@@ -62,12 +64,14 @@ data class AgentOverrides(
         thinking = thinking ?: l.thinking, maxResultChars = maxResultChars ?: l.maxResultChars,
         outputReserveShare = outputReserveShare ?: l.outputReserveShare,
         maxExploreSteps = maxExploreSteps ?: l.maxExploreSteps, maxReReads = maxReReads ?: l.maxReReads,
+        repoMapChars = repoMapChars ?: l.repoMapChars, autoCompactAt = autoCompactAt ?: l.autoCompactAt,
     )
 
     fun over(other: AgentOverrides) = AgentOverrides(
         other.maxSteps ?: maxSteps, other.maxToolCallsPerStep ?: maxToolCallsPerStep, other.temperature ?: temperature,
         other.charsPerToken ?: charsPerToken, other.thinking ?: thinking, other.maxResultChars ?: maxResultChars,
         other.outputReserveShare ?: outputReserveShare, other.maxExploreSteps ?: maxExploreSteps, other.maxReReads ?: maxReReads,
+        other.repoMapChars ?: repoMapChars, other.autoCompactAt ?: autoCompactAt,
     )
 }
 
@@ -82,11 +86,27 @@ data class AutoSettings(
     fun over(other: AutoSettings) = AutoSettings(other.enabled ?: enabled, other.maxContext ?: maxContext, other.memoryBudgetMb ?: memoryBudgetMb)
 }
 
+/** Commands run after the agent changes files; what they print goes back to the model. */
+data class HookSettings(val afterEdit: List<String> = emptyList(), val timeoutSeconds: Int? = null) {
+    fun over(other: HookSettings) = HookSettings(other.afterEdit.ifEmpty { afterEdit }, other.timeoutSeconds ?: timeoutSeconds)
+}
+
+/** A second model that does the planning (see `/plan`); null leaves the main model in charge. */
+data class PlannerSettings(val model: String? = null, val server: String? = null) {
+    fun over(other: PlannerSettings) = if (other.model != null || other.server != null) other else this
+}
+
 /** The contents of one settings file (or the merge of several). */
 data class Settings(
     val model: String? = null,
     val server: String? = null,
     val autoApprove: Boolean? = null,
+    /** Apply edits without asking, but still ask before commands. */
+    val acceptEdits: Boolean? = null,
+    /** Run the agent's commands in an OS sandbox: no network, writes only inside the project. */
+    val sandbox: Boolean? = null,
+    val hooks: HookSettings = HookSettings(),
+    val planner: PlannerSettings = PlannerSettings(),
     val inference: InferenceOverrides = InferenceOverrides(),
     val agent: AgentOverrides = AgentOverrides(),
     val auto: AutoSettings = AutoSettings(),
@@ -97,6 +117,8 @@ data class Settings(
     fun over(other: Settings) = Settings(
         ignore = (ignore + other.ignore).distinct(),
         model = other.model ?: model, server = other.server ?: server, autoApprove = other.autoApprove ?: autoApprove,
+        acceptEdits = other.acceptEdits ?: acceptEdits, sandbox = other.sandbox ?: sandbox,
+        hooks = hooks.over(other.hooks), planner = planner.over(other.planner),
         inference = inference.over(other.inference), agent = agent.over(other.agent), auto = auto.over(other.auto),
     )
 }
@@ -172,6 +194,13 @@ object SettingsLoader {
                 model = string(root, "model"),
                 server = string(root, "server"),
                 autoApprove = bool(section("permissions"), "permissions", "autoApprove"),
+                acceptEdits = bool(section("permissions"), "permissions", "acceptEdits"),
+                sandbox = bool(root, "", "sandbox"),
+                hooks = HookSettings(
+                    afterEdit = stringList("afterEdit", section("hooks"), trimSlashes = false),
+                    timeoutSeconds = int(section("hooks"), "hooks", "timeoutSeconds", 1..3600),
+                ),
+                planner = PlannerSettings(model = string(section("planner"), "model"), server = string(section("planner"), "server")),
                 inference = InferenceOverrides(
                     temperature = double(inference, "inference", "temperature", 0.0..2.0),
                     maxTokens = int(inference, "inference", "maxTokens", 1..Int.MAX_VALUE),
@@ -195,9 +224,11 @@ object SettingsLoader {
                     outputReserveShare = double(agent, "agent", "outputReserveShare", 0.05..0.9),
                     maxExploreSteps = int(agent, "agent", "maxExploreSteps", 1..1000),
                     maxReReads = int(agent, "agent", "maxReReads", 1..1000),
+                    repoMapChars = int(agent, "agent", "repoMapChars", 0..100_000),
+                    autoCompactAt = double(agent, "agent", "autoCompactAt", 0.0..1.0),
                 ),
             )
-            warnUnknown(root, "", setOf("model", "server", "permissions", "inference", "agent", "auto", "ignore"))
+            warnUnknown(root, "", setOf("model", "server", "permissions", "inference", "agent", "auto", "ignore", "sandbox", "hooks", "planner"))
             return settings to warnings
         }
 
@@ -228,12 +259,12 @@ object SettingsLoader {
             return p.asString.takeIf { it.isNotBlank() }?.let(::expandHome)
         }
 
-        private fun stringList(key: String): List<String> {
-            val e = element(root, "", key) ?: return emptyList()
+        private fun stringList(key: String, obj: JsonObject? = root, trimSlashes: Boolean = true): List<String> {
+            val e = element(obj, "", key) ?: return emptyList()
             if (!e.isJsonArray || e.asJsonArray.any { !it.isJsonPrimitive || !it.asJsonPrimitive.isString }) {
                 throw SettingsException("$source: \"$key\" must be a list of strings")
             }
-            return e.asJsonArray.map { it.asString.trim().trim('/') }.filter { it.isNotEmpty() }
+            return e.asJsonArray.map { it.asString.trim().let { s -> if (trimSlashes) s.trim('/') else s } }.filter { it.isNotEmpty() }
         }
 
         private fun bool(obj: JsonObject?, path: String, key: String): Boolean? {
@@ -268,7 +299,7 @@ object SettingsLoader {
             for (key in obj.keySet()) {
                 if (key !in known) warnings += "$source: unknown setting \"$prefix$key\" ignored"
             }
-            for (name in listOf("inference", "agent", "permissions", "auto")) {
+            for (name in listOf("inference", "agent", "permissions", "auto", "hooks", "planner")) {
                 if (prefix.isNotEmpty()) break
                 val child = obj.get(name)?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
                 warnUnknown(child, "$name.", seen[child].orEmpty())

@@ -20,12 +20,16 @@ class TerminalPermissionPrompt(
     private val auto = AtomicBoolean(autoApprove)
     private val always = mutableSetOf<PermissionKind>()
 
+    /** Edits are applied without asking (their diff is still shown); commands are still asked about. */
+    @Volatile var acceptEdits: Boolean = false
+
     var autoApprove: Boolean
         get() = auto.get()
         set(value) = auto.set(value)
 
     override fun confirm(request: PermissionRequest): Decision {
         if (auto.get() || request.kind in always) return Decision.ALLOW_ONCE
+        if (acceptEdits && request.kind == PermissionKind.EDIT) return Decision.ALLOW_ONCE
         val remembered = rules != null && request.kind == PermissionKind.SHELL && request.subject.isNotBlank()
         if (remembered && rules!!.allows(request.subject)) return Decision.ALLOW_ONCE
         if (request.detail.isNotBlank()) terminal.println(request.detail)

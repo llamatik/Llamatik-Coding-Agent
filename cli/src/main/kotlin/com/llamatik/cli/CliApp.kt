@@ -1,6 +1,17 @@
 package com.llamatik.cli
 
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
 import com.llamatik.agent.backends.BackendHandle
+import com.llamatik.agent.core.agent.AgentProfile
+import com.llamatik.agent.core.agent.AgentProfiles
+import com.llamatik.agent.core.agent.EditChecks
+import com.llamatik.agent.core.agent.ToolRestrictingExecutor
+import com.llamatik.agent.core.backend.AssistantBackend
+import com.llamatik.agent.core.backend.GenerationCallbacks
+import com.llamatik.agent.core.backend.GenerationHandle
+import com.llamatik.agent.core.backend.GenerationRequest
+import com.llamatik.agent.core.host.Sandbox
 import com.llamatik.agent.core.agent.AgentPrompts
 import com.llamatik.agent.core.agent.CodingAgent
 import com.llamatik.agent.core.agent.CommitMessages
@@ -38,11 +49,20 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class CliApp(
     private val options: CliOptions,
-    private val terminal: Terminal,
-    /** Where conversations and your own commands live (`~/.llamatik`). */
+    rawTerminal: Terminal,
+    /** Where conversations, your own commands and roles live (`~/.llamatik`). */
     private val stateDir: Path = Path.of(System.getProperty("user.home"), ".llamatik"),
+    /** Builds the second model used for planning; only called when the first plan is made. */
+    private val plannerFactory: (() -> BackendHandle)? = null,
     private val backendFactory: () -> BackendHandle,
 ) {
+    /** Where people-readable output goes: stdout, or stderr when stdout carries JSON. */
+    private val terminal: Terminal = if (options.outputJson) StderrTerminal(rawTerminal) else rawTerminal
+    private val rawTerminal = rawTerminal
+
+    /** How much the agent may do without asking. */
+    private enum class Mode(val label: String?) { ASK(null), EDITS("edits"), PLAN("plan"), AUTO("auto") }
+
     private val projectState: Path = options.workDir.resolve(".llamatik")
     private val permissions = TerminalPermissionPrompt(terminal, options.yes, PermissionRules(projectState.resolve("permissions.txt")))
     private val current = AtomicReference<RunControl?>(null)
@@ -50,7 +70,23 @@ class CliApp(
     private val todos = TodoList()
     private val store = SessionStore(stateDir, options.workDir)
     private val customCommands = CustomCommands(listOf(stateDir.resolve("commands"), projectState.resolve("commands")))
-    @Volatile private var planMode = false
+    private val profiles = AgentProfiles(listOf(stateDir.resolve("agents"), projectState.resolve("agents")))
+    private val stats = SessionStats()
+    private val planner: Lazy<BackendHandle>? = plannerFactory?.let { lazy(it) }
+    @Volatile private var mode = Mode.ASK
+    @Volatile private var modeBeforePlan = Mode.ASK
+    @Volatile private var profile: AgentProfile? = null
+    @Volatile private var window = 0L
+    private val planMode: Boolean get() = mode == Mode.PLAN
+
+    init { setMode(if (options.yes) Mode.AUTO else if (options.acceptEdits) Mode.EDITS else Mode.ASK) }
+
+    private fun setMode(next: Mode) {
+        if (next == Mode.PLAN && mode != Mode.PLAN) modeBeforePlan = mode
+        mode = next
+        permissions.autoApprove = next == Mode.AUTO
+        permissions.acceptEdits = next == Mode.EDITS
+    }
 
     /** Stops the task in progress (Ctrl-C). Returns false when nothing was running. */
     fun cancelCurrent(): Boolean {
@@ -69,71 +105,160 @@ class CliApp(
             terminal.error(terminal.style(Style.RED, "error: ${e.message}"))
             return 2
         }
-        backend.use { handle ->
-            val env = AgentEnvironment.headless(options.workDir, permissions, userIgnoredDirs = { options.ignoredDirs })
-            val executor = PlanModeToolExecutor(
-                EditApplyingToolExecutor(
-                    delegate = ConfirmingToolExecutor(ToolListExecutor(CodingTools.tools(todos)), permissions),
+        try {
+            backend.use { handle ->
+                val env = AgentEnvironment.headless(options.workDir, permissions, userIgnoredDirs = { options.ignoredDirs }, sandbox = options.sandbox)
+                if (options.sandbox && Sandbox.wrapper(env.files.rootPath, System.getProperty("user.home")) == null) {
+                    terminal.println(terminal.style(Style.YELLOW, "warning: the sandbox is on but this system cannot provide one, so the agent's commands will be refused."))
+                }
+                val executor = ToolRestrictingExecutor(
+                    PlanModeToolExecutor(
+                        EditApplyingToolExecutor(
+                            delegate = ConfirmingToolExecutor(ToolListExecutor(CodingTools.tools(todos)), permissions),
+                            env = env,
+                            journal = journal,
+                            review = ::reviewEdit,
+                        ),
+                        active = { planMode },
+                    ),
+                    allowed = { profile?.tools },
+                )
+                val agent = CodingAgent(
+                    backend = if (options.debug) DebugBackend(handle.backend, terminal) else handle.backend,
                     env = env,
-                    journal = journal,
-                    review = ::reviewEdit,
-                ),
-                active = { planMode },
-            )
-            val agent = CodingAgent(
-                backend = if (options.debug) DebugBackend(handle.backend, terminal) else handle.backend,
-                env = env,
-                tools = executor,
-                toolSpecs = CodingTools.specs,
-                sources = FilePromptSources(env, "terminal", options.aggressive),
-                limits = options.limits,
-                extraInstructions = { if (planMode) AgentPrompts.PLAN_MODE else "" },
-            )
-            val session = Session(agent, handle, env)
-            return if (options.prompt != null) {
-                if (session.runTask(options.prompt) == Outcome.OK) 0 else 1
-            } else {
-                interactive(session, handle)
+                    tools = executor,
+                    toolSpecs = CodingTools.specs,
+                    sources = FilePromptSources(env, "terminal", options.aggressive),
+                    limits = options.limits,
+                    extraInstructions = { listOfNotNull(if (planMode) AgentPrompts.PLAN_MODE else null, profile?.prompt()).joinToString("\n\n") },
+                    checks = if (options.checks.isEmpty()) null else EditChecks(options.checks, env, options.checkTimeoutSeconds * 1000L),
+                    planBackend = planner?.let { LazyBackend(it) },
+                    usePlanBackend = { planMode },
+                )
+                val session = Session(agent, handle, env)
+                return if (options.prompt != null) {
+                    if (session.runTask(withPipedInput(options.prompt, handle)) == Outcome.OK) 0 else 1
+                } else {
+                    interactive(session, handle)
+                }
             }
+        } finally {
+            planner?.let { if (it.isInitialized()) runCatching { it.value.close() } }
         }
+    }
+
+    /** The prompt with what was piped in, shortened to what the context can hold. */
+    private fun withPipedInput(prompt: String, handle: BackendHandle): String {
+        val piped = options.stdin?.takeIf { it.isNotBlank() } ?: return prompt
+        val room = (handle.config.contextLength * options.limits.charsPerToken * 0.4).toInt().coerceAtLeast(2_000)
+        val text = if (piped.length > room) piped.take(room) + "\n[… cut to fit the context]" else piped
+        return "$prompt\n\n<stdin>\n$text\n</stdin>"
     }
 
     private enum class Outcome { OK, FAILED, CANCELLED }
 
     private inner class Session(val agent: CodingAgent, val handle: BackendHandle, val env: AgentEnvironment) {
         var chat = ChatSession()
+            set(value) { field = value; turnStarts.clear() }
+
+        /** Where each task of this conversation began in [chat], for `/rewind`. */
+        val turnStarts = mutableListOf<Int>()
 
         fun runTask(prompt: String): Outcome {
             journal.beginTurn()
+            turnStarts += chat.messages.size
             val control = RunControl()
-            val view = TerminalView()
+            val json = if (options.outputJson) JsonView() else null
+            val view = if (json == null) TerminalView() else null
+            val listener = StatsRecorder(stats, json ?: view!!)
             current.set(control)
+            val steering = if (options.prompt == null) terminal.steering(control::steer) else AutoCloseable {}
+            val started = System.nanoTime()
+            var failure: String? = null
             val outcome = try {
-                agent.run(chat, prompt, handle.config, view, control)
+                val planning = planMode && planner != null
+                val config = if (planning) planner!!.value.config else handle.config
+                if (planning) terminal.println(terminal.style(Style.DIM, "· planning with ${planner!!.value.description}"))
+                window = config.contextLength.toLong()
+                agent.run(chat, prompt, config, listener, control)
             } catch (e: Exception) {
                 // One broken task must not end the session (and the conversation with it).
                 CodingOutcome.Failed("${e.javaClass.simpleName}: ${e.message ?: "unexpected failure"}")
             } finally {
+                steering.close()
                 current.set(null)
-                view.finish()
+                view?.finish()
+                stats.taskEnded(System.nanoTime() - started)
                 if (options.prompt == null) store.save(chat)
             }
-            return when (outcome) {
+            val result = when (outcome) {
                 CodingOutcome.Done -> Outcome.OK
                 CodingOutcome.Cancelled -> {
                     terminal.println(terminal.style(Style.YELLOW, "Cancelled."))
                     Outcome.CANCELLED
                 }
                 is CodingOutcome.Failed -> {
+                    failure = outcome.message
                     terminal.error(terminal.style(Style.RED, "error: ${outcome.message}"))
                     Outcome.FAILED
                 }
                 is CodingOutcome.StepLimit -> {
+                    failure = "Stopped after ${outcome.steps} steps without finishing."
                     terminal.println(terminal.style(Style.YELLOW, "Stopped after ${outcome.steps} steps without finishing. Say \"continue\" to carry on."))
                     Outcome.FAILED
                 }
             }
+            json?.let { rawTerminal.println(it.render(result, failure, chat)) }
+            val queued = control.drainSteering()
+            if (queued.isNotEmpty() && options.prompt == null) {
+                if (result == Outcome.OK) {
+                    terminal.println(terminal.style(Style.DIM, "· Now running what you typed while it worked"))
+                    return runTask(queued.joinToString("\n"))
+                }
+                terminal.println(terminal.style(Style.DIM, "· Not sent: ${queued.joinToString(" / ")}"))
+            }
+            return result
         }
+    }
+
+    /** `--output-format json`: collects what happened and renders it as one JSON document. */
+    private inner class JsonView : CodingListener {
+        private val calls = JsonArray()
+        private val edits = linkedSetOf<String>()
+        private val checks = JsonArray()
+
+        override fun onToolResult(call: ToolCall, result: ToolResult) {
+            calls.add(JsonObject().apply {
+                addProperty("tool", call.name)
+                add("arguments", JsonObject().also { o -> call.arguments.forEach { (k, v) -> o.addProperty(k, v.take(500)) } })
+                addProperty("success", result.success)
+                addProperty("summary", ToolDisplay.summarize(call, result))
+            })
+            if (result.success && call.name in setOf("replace_in_file", "write_file", "create_file") && !result.content.startsWith("No change")) {
+                call.arguments["path"]?.let { edits += it }
+            }
+        }
+
+        override fun onChecks(report: EditChecks.Report) {
+            checks.add(JsonObject().apply { addProperty("ok", report.ok); addProperty("summary", report.summary) })
+        }
+
+        fun render(result: Outcome, error: String?, chat: ChatSession): String = JsonObject().apply {
+            addProperty("success", result == Outcome.OK)
+            addProperty("outcome", result.name.lowercase())
+            error?.let { addProperty("error", it) }
+            addProperty("result", chat.messages.lastOrNull { it.role == ChatRole.ASSISTANT }?.content.orEmpty())
+            add("toolCalls", calls)
+            add("editedFiles", JsonArray().also { a -> edits.forEach(a::add) })
+            add("checks", checks)
+            add("usage", JsonObject().apply {
+                addProperty("requests", stats.requests)
+                addProperty("promptTokensEstimate", stats.promptTokens)
+                addProperty("generatedTokens", stats.generatedTokens)
+                addProperty("tokensPerSecond", Math.round(stats.tokensPerSecond * 10) / 10.0)
+                addProperty("seconds", Math.round(stats.seconds * 10) / 10.0)
+            })
+        }.toString()
     }
 
     /** Draws what the agent does: its words as it writes them, each tool it uses, and what came of it. */
@@ -148,7 +273,7 @@ class CliApp(
 
         override fun onGenerating(step: Int) {
             wroteText = false
-            progress = terminal.progress("Working").also { it.context(promptTokens) }
+            progress = terminal.progress("Working").also { it.context(promptTokens, window) }
         }
 
         override fun onTokens(count: Int) = progress.update(count.toLong())
@@ -186,6 +311,13 @@ class CliApp(
         override fun onNotice(message: String) {
             endLine()
             terminal.println(terminal.style(Style.DIM, "· $message"))
+        }
+
+        override fun onChecks(report: EditChecks.Report) {
+            val lines = report.summary.lines().filter { it.isNotBlank() }
+            if (report.ok) { terminal.println(terminal.style(Style.DIM, "  ⎿ checks passed (${report.commands.joinToString(", ")})")); return }
+            terminal.println(terminal.style(Style.RED, "  ⎿ checks failed"))
+            lines.take(8).forEach { terminal.println(terminal.style(Style.DIM, "    $it")) }
         }
 
         private fun showTodos() {
@@ -237,7 +369,7 @@ class CliApp(
         terminal.setCompletions(::complete)
         if (options.resume) resumeLatest(session)
         while (true) {
-            val line = terminal.readLine(terminal.style(Style.GREEN, if (planMode) "\n[plan] > " else "\n> ")) ?: return 0
+            val line = terminal.readLine(terminal.style(Style.GREEN, promptText())) ?: return 0
             val text = line.trim()
             when {
                 text.isEmpty() -> continue
@@ -248,6 +380,11 @@ class CliApp(
                 else -> session.runTask(text)
             }
         }
+    }
+
+    private fun promptText(): String {
+        val tags = listOfNotNull(mode.label, profile?.name)
+        return "\n" + (if (tags.isEmpty()) "" else tags.joinToString(" ", "[", "] ")) + "> "
     }
 
     // ── Slash commands ───────────────────────────────────────────────────────
@@ -264,10 +401,16 @@ class CliApp(
             "resume" -> resume(session, args)
             "undo" -> undo(session)
             "plan" -> {
-                planMode = !planMode
-                terminal.println(if (planMode) "Plan mode ON: the agent can read and search but cannot edit files or run commands. Ask for a plan, then /plan again to let it work."
+                setMode(if (planMode) modeBeforePlan else Mode.PLAN)
+                terminal.println(if (planMode) "Plan mode ON: the agent can read and search but cannot edit files or run commands" +
+                    (if (planner != null) ", and the planner model is in charge." else ".") + " Ask for a plan, then /plan again to let it work."
                 else "Plan mode off.")
             }
+            "mode" -> modeCommand(args)
+            "redo" -> redo(session)
+            "rewind" -> rewind(session, args)
+            "agent" -> agentCommand(args)
+            "stats" -> terminal.println(stats.render())
             "init" -> session.runTask(AgentPrompts.INIT)
             "diff" -> diff(session)
             "status" -> status(session)
@@ -275,8 +418,8 @@ class CliApp(
             "permissions" -> permissionsCommand(args)
             "memory" -> showMemory()
             "yes" -> {
-                permissions.autoApprove = !permissions.autoApprove
-                terminal.println("Auto-approve is ${if (permissions.autoApprove) "ON" else "off"}.")
+                setMode(if (mode == Mode.AUTO) Mode.ASK else Mode.AUTO)
+                terminal.println("Auto-approve is ${if (mode == Mode.AUTO) "ON" else "off"}.")
             }
             else -> {
                 val custom = customCommands.all()[name]
@@ -310,6 +453,7 @@ class CliApp(
 
     private fun compact(session: Session, backend: BackendHandle, focus: String) {
         val result = working("Compacting") { session.agent.compact(session.chat, backend.config, focus, it) } ?: return
+        session.turnStarts.clear()
         store.save(session.chat)
         terminal.println(terminal.style(Style.DIM, "Compacted the conversation: about ${result.tokensBefore} → ${result.tokensAfter} tokens."))
     }
@@ -342,7 +486,7 @@ class CliApp(
         terminal.println(terminal.style(Style.DIM, "Resumed \"${chat.title}\" (${chat.messages.size} messages)."))
     }
 
-    private fun undo(session: Session) {
+    private fun undo(session: Session, tellModel: Boolean = true) {
         if (!journal.canUndo()) { terminal.println("No edits to undo."); return }
         val paths = journal.pendingPaths()
         val ok = permissions.confirm(PermissionRequest(PermissionKind.OTHER, "Undo the changes to ${paths.joinToString(", ")}?"))
@@ -351,11 +495,82 @@ class CliApp(
             terminal.error(terminal.style(Style.RED, "error: could not undo: ${e.message}")); return
         }
         restored.forEach { terminal.println(terminal.style(Style.DIM, "  ⎿ restored $it")) }
-        terminal.println("Undid the edits of the last task. (Changes made by commands are not undone.)")
-        if (session.chat.messages.isNotEmpty()) {
-            session.chat.messages += ChatMessage(role = ChatRole.USER, content = "The user undid your last edits: ${restored.joinToString(", ")} are back to how they were before. Do not assume those changes exist.")
-            session.chat.messages += ChatMessage(role = ChatRole.ASSISTANT, content = "Understood.")
+        terminal.println("Undid the edits of the last task. (Changes made by commands are not undone; /redo puts them back.)")
+        if (tellModel && session.chat.messages.isNotEmpty()) {
+            note(session, "The user undid your last edits: ${restored.joinToString(", ")} are back to how they were before. Do not assume those changes exist.")
+        }
+    }
+
+    private fun redo(session: Session) {
+        if (!journal.canRedo()) { terminal.println("Nothing to redo."); return }
+        val paths = journal.redoPaths()
+        if (permissions.confirm(PermissionRequest(PermissionKind.OTHER, "Apply again the changes to ${paths.joinToString(", ")}?")) == Decision.DENY) {
+            terminal.println("Nothing redone."); return
+        }
+        val applied = try { journal.redoLastUndo(session.env) } catch (e: Exception) {
+            terminal.error(terminal.style(Style.RED, "error: could not redo: ${e.message}")); return
+        }
+        applied.forEach { terminal.println(terminal.style(Style.DIM, "  ⎿ re-applied $it")) }
+        if (session.chat.messages.isNotEmpty()) note(session, "The user put your edits back: ${applied.joinToString(", ")} have your changes again.")
+    }
+
+    /** Tells the model something happened outside its work, without asking it for anything. */
+    private fun note(session: Session, text: String) {
+        session.chat.messages += ChatMessage(role = ChatRole.USER, content = text)
+        session.chat.messages += ChatMessage(role = ChatRole.ASSISTANT, content = "Understood.")
+        store.save(session.chat)
+    }
+
+    /** Forgets the last task: its messages, its file edits, or both. */
+    private fun rewind(session: Session, what: String) {
+        val scope = when (what.lowercase()) { "", "both" -> "both"; "chat", "code" -> what.lowercase(); else -> { terminal.println("Say what to rewind: /rewind chat, /rewind code or /rewind (both)."); return } }
+        val start = session.turnStarts.lastOrNull()
+        if (start == null || start > session.chat.messages.size) { terminal.println("Nothing to rewind."); return }
+        if (scope != "chat") undo(session, tellModel = scope == "code")
+        if (scope != "code") {
+            val dropped = session.chat.messages.size - start
+            while (session.chat.messages.size > start) session.chat.messages.removeAt(session.chat.messages.size - 1)
+            session.turnStarts.removeAt(session.turnStarts.size - 1)
             store.save(session.chat)
+            terminal.println(terminal.style(Style.DIM, "Forgot the last task ($dropped messages)."))
+        }
+    }
+
+    private fun modeCommand(args: String) {
+        val next = when (args.lowercase()) {
+            "" -> Mode.entries[(mode.ordinal + 1) % Mode.entries.size]
+            "ask", "default" -> Mode.ASK
+            "edits", "accept-edits" -> Mode.EDITS
+            "plan" -> Mode.PLAN
+            "auto", "yes" -> Mode.AUTO
+            else -> { terminal.println("Modes: ask, edits, plan, auto (no name cycles through them)."); return }
+        }
+        setMode(next)
+        terminal.println(when (next) {
+            Mode.ASK -> "Mode: ask. Every edit and command is confirmed."
+            Mode.EDITS -> "Mode: edits. Edits are applied (you still see the diff); commands are still confirmed."
+            Mode.PLAN -> "Mode: plan. The agent can look but not change anything."
+            Mode.AUTO -> "Mode: auto. Edits and commands run without asking."
+        })
+    }
+
+    private fun agentCommand(args: String) {
+        val all = profiles.all()
+        when {
+            args.isEmpty() -> {
+                val active = profile
+                if (all.isEmpty()) terminal.println("No roles yet. Put one in .llamatik/agents/<name>.md (see the README).")
+                all.values.forEach { terminal.println("  ${it.name.padEnd(14)} ${it.description}" + if (it.name == active?.name) "  (active)" else "") }
+            }
+            args == "off" || args == "none" -> { profile = null; terminal.println("Back to the default role.") }
+            else -> {
+                val chosen = all[args.lowercase()]
+                if (chosen == null) terminal.println("No role named $args (try /agent).")
+                else {
+                    profile = chosen
+                    terminal.println("Role: ${chosen.name}" + (chosen.tools?.let { " (tools: ${it.sorted().joinToString(", ")})" } ?: "") + ". /agent off to leave it.")
+                }
+            }
         }
     }
 
@@ -493,7 +708,9 @@ class CliApp(
                 "flashAttention=${c.flashAttention} useMmap=${c.useMmap}",
             "agent: maxSteps=${l.maxSteps} maxToolCallsPerStep=${l.maxToolCallsPerStep} temperature(cap)=${l.temperatureCap} " +
                 "charsPerToken=${l.charsPerToken} thinking=${l.thinking} maxResultChars=${l.maxResultChars} outputReserveShare=${l.outputReserveShare}",
-            "auto-approve: ${permissions.autoApprove}",
+            "mode: ${mode.name.lowercase()} (auto-approve: ${permissions.autoApprove}, accept edits: ${permissions.acceptEdits})",
+            "checks after edits: ${if (options.checks.isEmpty()) "none (hooks.afterEdit or --check)" else options.checks.joinToString("; ")}",
+            "sandbox: ${if (options.sandbox) "on" else "off"}   planner: ${options.plannerModel ?: options.plannerServer ?: "none (the main model plans)"}   project map: ${options.limits.repoMapChars} chars   auto-compact at: ${options.limits.autoCompactAt}",
             "skipped directories: ${(com.llamatik.agent.core.host.WorkspacePolicy.ALWAYS_IGNORED_DIRS + options.ignoredDirs).sorted().joinToString(", ")}",
             if (options.autoNotes.isEmpty()) "machine tuning: off (settings, flags, or a server decide)"
             else "machine tuning: " + options.autoNotes.joinToString("; "),
@@ -504,6 +721,15 @@ class CliApp(
         const val VERSION = "0.1.0"
         private const val DIFF_MAX_CHARS = 200_000
         private const val SHELL_OUTPUT_CHARS = 4_000
-        val BUILTIN_COMMANDS = listOf("help", "config", "context", "clear", "compact", "resume", "undo", "plan", "init", "diff", "status", "commit", "permissions", "memory", "yes", "exit")
+        val BUILTIN_COMMANDS = listOf("help", "config", "context", "clear", "compact", "resume", "undo", "plan", "mode", "redo", "rewind", "agent", "stats", "init", "diff", "status", "commit", "permissions", "memory", "yes", "exit")
     }
+}
+
+/** A backend that is only built (a model loaded) when it is first used. */
+internal class LazyBackend(private val handle: Lazy<BackendHandle>) : AssistantBackend {
+    override fun isModelLoaded() = handle.value.backend.isModelLoaded()
+    override fun selectedModelLabel() = handle.value.backend.selectedModelLabel()
+    override fun isBaseModel() = handle.value.backend.isBaseModel()
+    override fun generate(request: GenerationRequest, callbacks: GenerationCallbacks): GenerationHandle =
+        handle.value.backend.generate(request, callbacks)
 }

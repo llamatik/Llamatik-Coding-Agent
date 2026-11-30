@@ -1,7 +1,7 @@
 package com.llamatik.cli
 
 /** A terminal that answers prompts from a script and records everything printed. */
-class ScriptedTerminal(vararg answers: String, override val interactive: Boolean = true) : Terminal {
+open class ScriptedTerminal(vararg answers: String, override val interactive: Boolean = true) : Terminal {
     private val queue = ArrayDeque(answers.toList())
     val out = StringBuilder()
     val err = StringBuilder()

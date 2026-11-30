@@ -91,11 +91,45 @@ For editors, point your ACP client at `acp/build/install/llamatik-acp/bin/llamat
 | `/diff`, `/status` | Uncommitted changes and git status |
 | `/commit` | The model writes a commit message; you approve it and it commits |
 | `/permissions` | Commands always allowed in this project (`add`, `remove <n>`) |
+| `/mode [ask\|edits\|plan\|auto]` | How much the agent may do without asking; no name cycles. `edits` applies edits (you still see the diff) but asks about commands |
+| `/redo`, `/rewind [chat\|code]` | Put undone edits back; forget the last task (its messages, its edits, or both) |
+| `/agent [name\|off]` | Work in a role defined in `.llamatik/agents/<name>.md` |
+| `/stats` | Tokens per second, prompt tokens and time spent this session |
 | `/memory` | Notes saved with `#` |
 
 Also: `@path` attaches a file (Tab completes paths and commands), `!cmd` runs a command and tells the agent about it, and `#note` saves a note to `.llamatik/memory.md` for this project. When asked to approve a command, answer `p` to always allow it in this project (saved in `.llamatik/permissions.txt`). The agent keeps a checklist for multi-step tasks and shows it as it works.
 
 **Your own commands:** put a prompt in `.llamatik/commands/<name>.md` (in the project) or `~/.llamatik/commands/` and run it as `/<name> arguments`; `$ARGUMENTS` in the file is replaced by what you type after the name. Conversations are saved in `~/.llamatik/sessions/`.
+
+### Working with it
+
+**Checks after every edit.** Tell the agent what "correct" means and it sees its own mistakes at once:
+
+```json
+{ "hooks": { "afterEdit": ["./gradlew compileKotlin", "ktlint $FILES"], "timeoutSeconds": 300 } }
+```
+
+(or `--check "<command>"`, repeatable). After each change the commands run, and what they print goes back to the model as `file:line: message` diagnostics when the output has them.
+
+**Project map.** The system prompt carries a compact list of the source files and what each declares, so a small model knows where things are before its first tool call (`agent.repoMapChars`, 0 turns it off; it is left out of windows under 6K tokens). **Auto-compact:** when the conversation fills more than `agent.autoCompactAt` (default 0.7) of what history may use, it is summarized before the next task. The spinner shows how full the window is.
+
+**Piping and scripting.** `git diff | llamatik -p "review this"` gives the agent the piped text (read automatically when there is any; `--stdin` waits for slow producers). `llamatik -p "..." --output-format json` prints one JSON document (`success`, `result`, `toolCalls`, `editedFiles`, `checks`, `usage`) and sends everything else to stderr.
+
+**Sandbox.** `--sandbox` (or `"sandbox": true`) runs the agent's commands with no network (loopback stays open for build daemons) and writes allowed only in the project, temp and build caches. It uses macOS Seatbelt or Linux `bwrap`; where neither exists, commands are refused rather than run unprotected. Your own `!cmd` is not sandboxed.
+
+**Planner model.** `"planner": { "server": "big-box:8080" }` (or `--planner-model` / `--planner-server`) makes `/plan` use a second, stronger model; the main model carries out the plan. It is only loaded the first time you plan.
+
+**Roles.** `.llamatik/agents/reviewer.md`:
+
+```markdown
+---
+description: Reads code and finds bugs
+tools: read_file, search_code, list_files
+---
+You review code. Report problems with file and line; never change anything.
+```
+
+`/agent reviewer` applies the instructions and refuses every tool outside `tools`. **Typing while it works:** what you type and send with Enter is passed to the agent before its next step. **Imports:** a line `@docs/style.md` in `LLAMATIK.md` is replaced by that file.
 
 ### Settings file
 

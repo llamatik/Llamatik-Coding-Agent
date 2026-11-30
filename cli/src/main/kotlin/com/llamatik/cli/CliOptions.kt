@@ -41,6 +41,22 @@ data class CliOptions(
     val noAuto: Boolean = false,
     /** What the machine tuning chose, and why (empty when it did not run). */
     val autoNotes: List<String> = emptyList(),
+    /** Apply edits without asking (commands are still asked about). */
+    val acceptEdits: Boolean = false,
+    /** Run the agent's commands in an OS sandbox. */
+    val sandbox: Boolean = false,
+    /** Commands run after each change (`--check`, or `hooks.afterEdit`), and how long each may take. */
+    val checks: List<String> = emptyList(),
+    val checkTimeoutSeconds: Int = 120,
+    /** A second model used for planning (`/plan`): a model file or a server, like the main one. */
+    val plannerModel: String? = null,
+    val plannerServer: String? = null,
+    /** `--output-format json`: print one JSON document instead of the live display (needs `-p`). */
+    val outputJson: Boolean = false,
+    /** `--stdin`: wait for piped input even when it is slow to arrive (it is also read, briefly, without the flag). */
+    val forceStdin: Boolean = false,
+    /** Text piped in on stdin, given to the agent with the prompt. */
+    val stdin: String? = null,
     /** `--continue`: pick up the latest conversation of this project. */
     val resume: Boolean = false,
     val help: Boolean = false,
@@ -60,6 +76,8 @@ fun CliOptions.withSettings(
     val model = if (flagPicksBackend) model else s.model
     val server = if (flagPicksBackend) server else s.server
     if (model != null && server != null) throw SettingsException("Settings name both a model and a server; keep one.")
+    val plannerBoth = if (plannerModel != null || plannerServer != null) plannerModel != null && plannerServer != null else s.planner.model != null && s.planner.server != null
+    if (plannerBoth) throw SettingsException("The planner names both a model and a server; keep one.")
     // Only a local model runs on this machine; a server decides for itself.
     val tuned = if (model != null && !noAuto && s.auto.enabled != false) tune(File(model), s.auto) else null
     val fromMachine = tuned?.let {
@@ -68,6 +86,12 @@ fun CliOptions.withSettings(
     return copy(
         model = model, server = server,
         yes = yes || s.autoApprove == true,
+        acceptEdits = acceptEdits || s.acceptEdits == true,
+        sandbox = sandbox || s.sandbox == true,
+        checks = checks.ifEmpty { s.hooks.afterEdit },
+        checkTimeoutSeconds = s.hooks.timeoutSeconds ?: checkTimeoutSeconds,
+        plannerModel = if (plannerModel != null || plannerServer != null) plannerModel else s.planner.model,
+        plannerServer = if (plannerModel != null || plannerServer != null) plannerServer else s.planner.server,
         // defaults < tuned for this machine < settings files < flags
         params = fromMachine.over(s.inference).over(flagOverrides).applyTo(InferenceParams()),
         autoNotes = tuned?.notes.orEmpty(),
@@ -105,6 +129,17 @@ object CliArgs {
                 "-c", "--continue" -> o = o.copy(resume = true)
                 "-C", "--cwd" -> o = o.copy(workDir = Path.of(v()).toAbsolutePath().normalize())
                 "-y", "--yes" -> o = o.copy(yes = true)
+                "--accept-edits" -> o = o.copy(acceptEdits = true)
+                "--sandbox" -> o = o.copy(sandbox = true)
+                "--check" -> o = o.copy(checks = o.checks + v())
+                "--planner-model" -> o = o.copy(plannerModel = v())
+                "--planner-server" -> o = o.copy(plannerServer = v())
+                "--stdin" -> o = o.copy(forceStdin = true)
+                "--output-format" -> o = o.copy(outputJson = when (val f = v()) {
+                    "json" -> true
+                    "text" -> false
+                    else -> throw UsageException("--output-format must be text or json (got $f)")
+                })
                 "--aggressive" -> o = o.copy(aggressive = true)
                 "--debug" -> o = o.copy(debug = true)
                 "--native-logs" -> o = o.copy(nativeLogs = true)
@@ -133,15 +168,21 @@ object CliArgs {
         if (o.discover && (o.server != null || o.model != null)) {
             throw UsageException("--discover looks for a server by itself; do not combine it with --server or --model")
         }
+        if (o.outputJson && o.prompt == null) throw UsageException("--output-format json needs a prompt (-p)")
+        if (o.plannerModel != null && o.plannerServer != null) throw UsageException("Use either --planner-model or --planner-server, not both")
         return o.copy(params = p, flagOverrides = f, agentFlags = af)
     }
 
     val HELP = """
         |Commands:
+        |  /mode [name]    approval mode: ask, edits (apply edits, ask about commands), plan, auto; no name cycles
         |  /context        how full the context window is
         |  /compact [what] summarize the conversation to free context (optionally say what to keep)
         |  /resume [n]     list earlier conversations of this project, or continue number n
-        |  /undo           take back the edits of the last task
+        |  /undo, /redo    take back the edits of the last task / put them back
+        |  /rewind [what]  forget the last task: chat, code or both (default)
+        |  /agent [name]   act in a role from .llamatik/agents (/agent off to leave it)
+        |  /stats          tokens per second and time spent this session
         |  /plan           toggle plan mode: the agent may look but not change anything
         |  /init           have the agent write LLAMATIK.md (project notes for it)
         |  /diff, /status  show uncommitted changes / the git status
@@ -171,6 +212,12 @@ object CliArgs {
         |  -c, --continue              continue the latest conversation of this project
         |  -C, --cwd <dir>             project directory (default: current directory)
         |  -y, --yes                   apply edits and run commands without asking
+        |      --accept-edits          apply edits without asking (commands are still asked about)
+        |      --sandbox               run the agent's commands where they cannot use the network or write outside the project
+        |      --check <command>       run this after every change and show the agent what it reports (repeatable)
+        |      --planner-model <file>  use another local model for planning (/plan); or --planner-server <host[:port]>
+        |      --output-format <fmt>   with -p: text (default) or json (one JSON document with the answer, tool calls and timings)
+        |      --stdin                 wait for text piped on stdin and give it to the agent with the prompt
         |      --aggressive            use the aggressive execution mode
         |      --debug                 print each raw model reply
         |      --native-logs           show llama.cpp's own log output (hidden by default)

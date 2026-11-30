@@ -88,14 +88,20 @@ object CommandAllowlist {
 }
 
 /** [ShellRunner] on [ProcessBuilder], for hosts without an IDE. */
-class ProcessShellRunner : ShellRunner {
+class ProcessShellRunner(
+    /** Rewrites the command line before it starts (the sandbox goes in front); null runs it as is. */
+    private val wrapper: ((List<String>) -> List<String>)? = null,
+    /** When set, nothing is run and this is reported instead. */
+    private val unavailable: String? = null,
+) : ShellRunner {
     private val lastOutputs = ConcurrentHashMap<String, ShellResult>()
     @Volatile private var lastCommand: String? = null
 
     override fun run(command: String, cwd: String, timeoutMs: Long): ShellResult {
         val start = System.currentTimeMillis()
+        if (unavailable != null) return ShellResult(command, -1, "", unavailable, 0, false)
         val result = try {
-            val process = ProcessBuilder(CommandAllowlist.splitCommand(command))
+            val process = ProcessBuilder(CommandAllowlist.splitCommand(command).let { wrapper?.invoke(it) ?: it })
                 .directory(File(cwd))
                 .start()
             process.outputStream.close()

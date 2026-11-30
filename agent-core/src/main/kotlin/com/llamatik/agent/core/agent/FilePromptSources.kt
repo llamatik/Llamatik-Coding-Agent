@@ -26,9 +26,21 @@ class FilePromptSources(
     override fun rulesPromptBlock(): String {
         for (name in INSTRUCTION_FILES) {
             val text = runCatching { env.files.read(name) }.getOrNull()?.trim()
-            if (!text.isNullOrBlank()) return "Project instructions ($name):\n${text.take(MAX_INSTRUCTION_CHARS)}\n"
+            if (!text.isNullOrBlank()) return "Project instructions ($name):\n${expandImports(text.take(MAX_INSTRUCTION_CHARS))}\n"
         }
         return ""
+    }
+
+    /** A line that is only `@path/to/file.md` is replaced by that file (shortened), so the instructions file can stay small. */
+    private fun expandImports(text: String): String {
+        var imports = 0
+        return text.lines().joinToString("\n") { line ->
+            val path = IMPORT.matchEntire(line.trim())?.groupValues?.get(1)
+            if (path == null || imports >= MAX_IMPORTS) return@joinToString line
+            val body = runCatching { env.files.read(path).trim() }.getOrNull() ?: return@joinToString line
+            imports++
+            "[$path]\n" + body.take(MAX_IMPORT_CHARS) + if (body.length > MAX_IMPORT_CHARS) "\n[… cut]" else ""
+        }
     }
 
     /** Notes the user saved with `#` in the terminal (`.llamatik/memory.md`); the newest are kept when it grows long. */
@@ -42,6 +54,9 @@ class FilePromptSources(
     companion object {
         val INSTRUCTION_FILES = listOf("LLAMATIK.md", "AGENTS.md")
         const val MAX_INSTRUCTION_CHARS = 2_000
+        const val MAX_IMPORTS = 3
+        const val MAX_IMPORT_CHARS = 1_500
+        private val IMPORT = Regex("""@(\S+\.\w+)""")
         const val MEMORY_FILE = ".llamatik/memory.md"
         const val MAX_MEMORY_CHARS = 1_500
     }

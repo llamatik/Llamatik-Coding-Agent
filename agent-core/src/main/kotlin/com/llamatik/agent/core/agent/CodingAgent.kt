@@ -37,6 +37,8 @@ interface CodingListener {
     fun onToolResult(call: ToolCall, result: ToolResult) {}
     /** Something the user should know that is not model text (a retry, a limit). */
     fun onNotice(message: String) {}
+    /** The checks configured to run after an edit have finished. */
+    fun onChecks(report: EditChecks.Report) {}
 }
 
 /** Lets another thread stop a running [CodingAgent]. */
@@ -45,6 +47,14 @@ class RunControl {
         private set
     @Volatile private var active: GenerationHandle? = null
     @Volatile private var waiting: CompletableFuture<*>? = null
+
+    private val steering = java.util.concurrent.ConcurrentLinkedQueue<String>()
+
+    /** A message from the user while the agent works: it is shown to the model before its next request. */
+    fun steer(message: String) { if (message.isNotBlank()) steering.add(message.trim()) }
+
+    /** Messages given with [steer] that the agent has not read yet (a front end runs them as the next task). */
+    fun drainSteering(): List<String> = generateSequence { steering.poll() }.toList()
 
     fun cancel() {
         cancelled = true
@@ -80,6 +90,8 @@ data class ContextUsage(
     val tools: Int,
     val rules: Int,
     val memory: Int,
+    /** The project map (see [RepoMap]). */
+    val map: Int,
     val userMessages: Int,
     val assistantMessages: Int,
     val toolResults: Int,
@@ -88,7 +100,7 @@ data class ContextUsage(
     val trimmed: Int,
     val messageCount: Int,
 ) {
-    val used: Int get() = system + tools + rules + memory + userMessages + assistantMessages + toolResults
+    val used: Int get() = system + tools + rules + memory + map + userMessages + assistantMessages + toolResults
     val free: Int get() = (window - used - reserved).coerceAtLeast(0)
 }
 
@@ -114,6 +126,10 @@ data class CodingLimits(
     val maxResultChars: Int = 16_000,
     /** Share of the context window kept free for the reply, at most (the reply is also capped to what fits). */
     val outputReserveShare: Double = 0.25,
+    /** Largest project map in the system prompt, in characters (also capped to a share of the window); 0 leaves it out. */
+    val repoMapChars: Int = 3_000,
+    /** Compact the conversation before a task when it fills more than this share of what history may use; 0 never does. */
+    val autoCompactAt: Double = 0.7,
 )
 
 /**
@@ -134,7 +150,14 @@ class CodingAgent(
     private val limits: CodingLimits = CodingLimits(),
     /** Extra text for the end of the system prompt, asked for on every request (e.g. plan mode). */
     private val extraInstructions: () -> String = { "" },
+    /** Run after every change to files; what they report goes back to the model. */
+    private val checks: EditChecks? = null,
+    /** A second model for planning: used while [usePlanBackend] says so (its [BackendConfig] is passed to [run] then). */
+    private val planBackend: AssistantBackend? = null,
+    private val usePlanBackend: () -> Boolean = { false },
 ) {
+    @Volatile private var mapCache: Pair<Int, String>? = null
+
     private val toolNames = toolSpecs.map { it.name }.toSet()
 
     fun run(
@@ -144,8 +167,11 @@ class CodingAgent(
         listener: CodingListener,
         control: RunControl = RunControl(),
     ): CodingOutcome {
+        mapCache = null // the project may have changed since the last task
+        autoCompact(session, config, listener, control)
+        if (control.cancelled) return CodingOutcome.Cancelled
         session.messages += ChatMessage(role = ChatRole.USER, content = withAttachments(userPrompt, config))
-        val system = buildSystemPrompt()
+        val system = buildSystemPrompt(config)
         // Tool calling is more reliable when sampling is not too loose.
         val genConfig = config.copy(temperature = minOf(config.temperature, limits.temperatureCap))
         // Step at which each call was last made: a repeat is only pointless while its result is still in view.
@@ -169,6 +195,11 @@ class CodingAgent(
         while (step < limits.maxSteps) {
             if (control.cancelled) return CodingOutcome.Cancelled
             step++
+            for (said in control.drainSteering()) {
+                listener.onNotice("You: $said")
+                session.messages += ChatMessage(role = ChatRole.USER, content = "The user adds, while you work: $said")
+                exploring = 0; reReads = 0; braked = false; stepsAfterBrake = 0
+            }
             if (forceAnswer) nudge = ChatMessage(role = ChatRole.USER, content = FINAL_NUDGE)
             val messages = fitHistory(session.messages, system, config) + listOfNotNull(nudge)
             nudge = null
@@ -263,6 +294,14 @@ class CodingAgent(
             if (acted) everActed = true
             if (acted) { exploring = 0; reReads = 0; braked = false; stepsAfterBrake = 0 } else exploring++
             var text = formatResults(results, system, config)
+            val edited = results.filter { (call, r) -> r.success && call.name in EDIT_TOOLS && !r.content.startsWith("No change") }
+                .mapNotNull { it.first.arguments["path"] }.distinct()
+            if (checks != null && checks.enabled && edited.isNotEmpty()) {
+                listener.onNotice("Running checks…")
+                val report = checks.run(edited)
+                listener.onChecks(report)
+                text += "\n\n<checks>\n${report.summary}\n</checks>"
+            }
             if (!braked && !acted && (exploring >= limits.maxExploreSteps || reReads >= limits.maxReReads)) {
                 braked = true
                 stepsAfterBrake = 0
@@ -292,7 +331,8 @@ class CodingAgent(
         var tokens = 0
         // A backend may deliver the reply in one piece (no token stream): show it from the final text then.
         var streamed = false
-        val handle = backend.generate(
+        val target = if (planBackend != null && usePlanBackend()) planBackend else backend
+        val handle = target.generate(
             GenerationRequest(system, messages, config, noThink = !limits.thinking, sessionTag = SessionTag.AGENT),
             object : GenerationCallbacks {
                 override fun onToken(token: String) {
@@ -442,9 +482,32 @@ class CodingAgent(
 
     // ── Context ──────────────────────────────────────────────────────────────
 
+    /** Between tasks: when the conversation has grown to most of what history may use, replace it with a summary. */
+    private fun autoCompact(session: ChatSession, config: BackendConfig, listener: CodingListener, control: RunControl) {
+        if (limits.autoCompactAt <= 0.0 || session.messages.size < MIN_AUTO_COMPACT_MESSAGES) return
+        val held = session.messages.sumOf { it.content.length }
+        if (held <= historyBudget(buildSystemPrompt(config), config) * limits.autoCompactAt) return
+        listener.onNotice("The conversation fills most of the context; compacting it first…")
+        try {
+            val result = compact(session, config, "", control)
+            listener.onNotice("Compacted: about ${result.tokensBefore} → ${result.tokensAfter} tokens.")
+        } catch (e: IllegalStateException) {
+            listener.onNotice("Could not compact (${e.message}); older turns will be dropped as needed.")
+        }
+    }
+
+    /** The project map for this window size (cached for the task), or "" when it is off or the window is small. */
+    private fun mapBlock(config: BackendConfig): String {
+        val room = minOf(limits.repoMapChars, (config.contextLength * limits.charsPerToken * MAP_WINDOW_SHARE).toInt())
+        if (room < 400 || config.contextLength < MAP_MIN_WINDOW) return ""
+        mapCache?.takeIf { it.first == room }?.let { return it.second }
+        return RepoMap.build(env.files, room).also { mapCache = room to it }
+    }
+
     /** What the next request would put in the context window, by category: the basis of `/context`. */
     fun contextUsage(session: ChatSession, config: BackendConfig): ContextUsage {
-        val system = buildSystemPrompt()
+        val system = buildSystemPrompt(config)
+        val mapChars = mapBlock(config).length
         val sent = fitHistory(session.messages, system, config)
         fun tokens(chars: Int) = Math.ceil(chars / limits.charsPerToken).toInt()
         fun role(r: ChatRole) = tokens(sent.filter { it.role == r }.sumOf { it.content.length })
@@ -454,7 +517,8 @@ class CodingAgent(
         val held = session.messages.sumOf { it.content.length }
         return ContextUsage(
             window = config.contextLength,
-            system = tokens((system.length - toolsChars - rulesChars - memoryChars).coerceAtLeast(0)),
+            system = tokens((system.length - toolsChars - rulesChars - memoryChars - mapChars).coerceAtLeast(0)),
+            map = tokens(mapChars),
             tools = tokens(toolsChars),
             rules = tokens(rulesChars),
             memory = tokens(memoryChars),
@@ -558,7 +622,8 @@ class CodingAgent(
 
     // ── Prompt ───────────────────────────────────────────────────────────────
 
-    internal fun buildSystemPrompt(): String = buildString {
+    /** The system prompt; with a [config] it also carries the project map sized for that window. */
+    internal fun buildSystemPrompt(config: BackendConfig? = null): String = buildString {
         appendLine("You are Llamatik Code, a coding agent running in the user's terminal on a local model. You help with software engineering tasks in their project by exploring it, reading and changing code, and running checks, using the tools below.")
         appendLine()
         appendLine("# How to work")
@@ -596,6 +661,8 @@ class CodingAgent(
             appendLine("Top level:")
             overview.forEach { appendLine("  $it") }
         }
+        val map = if (config != null) mapBlock(config) else ""
+        if (map.isNotBlank()) { appendLine(); append(map); appendLine() }
         val rules = sources.rulesPromptBlock()
         if (rules.isNotBlank()) { appendLine(); append(rules) }
         val memory = sources.memoryPromptBlock()
@@ -608,6 +675,10 @@ class CodingAgent(
         const val COMPACT_SYSTEM = "You condense conversations between a user and a coding agent so the work can continue with less context. " +
             "Write plain text, no tool calls. Keep: the user's goal and requests, decisions made, files read or changed (with paths) and what changed, " +
             "commands run and their outcome, errors still open, and what remains to do. Leave out pleasantries and file contents that can be read again."
+        const val MIN_AUTO_COMPACT_MESSAGES = 6
+        const val MAP_WINDOW_SHARE = 0.08
+        const val MAP_MIN_WINDOW = 6_000
+        val EDIT_TOOLS = setOf("replace_in_file", "write_file", "create_file")
         const val MAX_MALFORMED = 2
         const val MAX_INTENT_NUDGES = 2
         const val INTENT_MAX_CHARS = 500
@@ -628,7 +699,7 @@ class CodingAgent(
         const val DIGEST_LINES = 8
         const val SHORTENED = "[shortened to save context; call the tool again only if you need the details]"
         val RESULT = Regex("""<tool_result name="([^"]*)"(?: arg="([^"]*)")?>\n(.*?)\n</tool_result>""", RegexOption.DOT_MATCHES_ALL)
-        val DECLARATION = Regex("""^\s*((public|private|protected|internal|abstract|open|data|sealed|suspend|override|export|default|async|static|final|inline|actual|expect)\s+)*(class|object|interface|fun|def|function|struct|trait|impl|enum|func|type)\s+\w""")
+        val DECLARATION = RepoMap.DECLARATION
         /** Tools whose success means work was done (as opposed to looking around). */
         val ACTION_TOOLS = setOf("replace_in_file", "write_file", "create_file", "terminal_run")
         const val EXPLORE_BRAKE = "You have explored enough, and you are going in circles. Stop searching. Choose the file to change, read it once only if you need its exact text for the edit, and make the change with replace_in_file or create_file. If you cannot, give your final answer: what you found and what you would change."

@@ -50,9 +50,12 @@ class AgentEnvironment(
             permissions: PermissionPrompt = AutoDeny,
             userIgnoredDirs: () -> Set<String> = { emptySet() },
             maxFileBytes: Long = 256 * 1024,
+            /** Run the agent's commands in an OS sandbox (see [Sandbox]). */
+            sandbox: Boolean = false,
         ): AgentEnvironment {
             val files = NioWorkspaceFiles(root, userIgnoredDirs, maxFileBytes)
-            return AgentEnvironment(files, ProcessShellRunner(), ProcessGitRunner(files.rootPath), permissions)
+            val shell = if (sandbox) Sandbox.runner(files.rootPath) else ProcessShellRunner()
+            return AgentEnvironment(files, shell, ProcessGitRunner(files.rootPath), permissions)
         }
     }
 }
