@@ -100,7 +100,7 @@ class CliApp(
                     backend = if (options.debug) DebugBackend(handle.backend, terminal) else handle.backend,
                     env = env,
                     state = state,
-                    sources = FilePromptSources(env, "terminal", options.aggressive),
+                    sources = FilePromptSources(env, "terminal", options.aggressive, options.limits.instructionChars),
                     limits = options.limits,
                     permissions = permissions,
                     review = ::reviewEdit,
@@ -429,7 +429,7 @@ class CliApp(
                 "charsPerToken=${l.charsPerToken} thinking=${l.thinking} maxResultChars=${l.maxResultChars} outputReserveShare=${l.outputReserveShare}",
             "mode: ${state.mode.name.lowercase()} (auto-approve: ${permissions.autoApprove}, accept edits: ${permissions.acceptEdits})",
             "checks after edits: ${if (options.checks.isEmpty()) "none (hooks.afterEdit or --check)" else options.checks.joinToString("; ")}",
-            "sandbox: ${if (options.sandbox) "on" else "off"}   planner: ${options.plannerModel ?: options.plannerServer ?: "none (the main model plans)"}   project map: ${options.limits.repoMapChars} chars   auto-compact at: ${options.limits.autoCompactAt}",
+            "sandbox: ${if (options.sandbox) "on" else "off"}   planner: ${options.plannerModel ?: options.plannerServer ?: "none (the main model plans)"}   project map: ${options.limits.repoMapChars} chars   instructions: ${options.limits.instructionChars} chars   auto-compact at: ${options.limits.autoCompactAt}",
             "skipped directories: ${(com.llamatik.agent.core.host.WorkspacePolicy.ALWAYS_IGNORED_DIRS + options.ignoredDirs).sorted().joinToString(", ")}",
             if (options.autoNotes.isEmpty()) "machine tuning: off (settings, flags, or a server decide)"
             else "machine tuning: " + options.autoNotes.joinToString("; "),

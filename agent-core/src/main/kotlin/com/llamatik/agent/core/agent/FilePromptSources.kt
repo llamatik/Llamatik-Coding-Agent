@@ -10,6 +10,8 @@ class FilePromptSources(
     private val env: AgentEnvironment,
     private val hostName: String,
     private val aggressive: Boolean = false,
+    /** How much of the instructions file is used; the rest is cut (and the model is told so). */
+    private val maxInstructionChars: Int = DEFAULT_MAX_INSTRUCTION_CHARS,
 ) : PromptSources {
     override fun projectName(): String = env.files.rootPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
 
@@ -26,7 +28,10 @@ class FilePromptSources(
     override fun rulesPromptBlock(): String {
         for (name in INSTRUCTION_FILES) {
             val text = runCatching { env.files.read(name) }.getOrNull()?.trim()
-            if (!text.isNullOrBlank()) return "Project instructions ($name):\n${expandImports(text.take(MAX_INSTRUCTION_CHARS))}\n"
+            if (!text.isNullOrBlank()) {
+                val cut = if (text.length > maxInstructionChars) "\n[… $name cut at $maxInstructionChars characters]" else ""
+                return "Project instructions ($name):\n${expandImports(text.take(maxInstructionChars))}$cut\n"
+            }
         }
         return ""
     }
@@ -53,7 +58,7 @@ class FilePromptSources(
 
     companion object {
         val INSTRUCTION_FILES = listOf("LLAMATIK.md", "AGENTS.md")
-        const val MAX_INSTRUCTION_CHARS = 2_000
+        const val DEFAULT_MAX_INSTRUCTION_CHARS = 2_000
         const val MAX_IMPORTS = 3
         const val MAX_IMPORT_CHARS = 1_500
         private val IMPORT = Regex("""@(\S+\.\w+)""")

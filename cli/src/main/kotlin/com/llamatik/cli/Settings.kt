@@ -56,6 +56,7 @@ data class AgentOverrides(
     val maxExploreSteps: Int? = null,
     val maxReReads: Int? = null,
     val repoMapChars: Int? = null,
+    val instructionChars: Int? = null,
     val autoCompactAt: Double? = null,
 ) {
     fun applyTo(l: CodingLimits) = l.copy(
@@ -64,14 +65,14 @@ data class AgentOverrides(
         thinking = thinking ?: l.thinking, maxResultChars = maxResultChars ?: l.maxResultChars,
         outputReserveShare = outputReserveShare ?: l.outputReserveShare,
         maxExploreSteps = maxExploreSteps ?: l.maxExploreSteps, maxReReads = maxReReads ?: l.maxReReads,
-        repoMapChars = repoMapChars ?: l.repoMapChars, autoCompactAt = autoCompactAt ?: l.autoCompactAt,
+        repoMapChars = repoMapChars ?: l.repoMapChars, instructionChars = instructionChars ?: l.instructionChars, autoCompactAt = autoCompactAt ?: l.autoCompactAt,
     )
 
     fun over(other: AgentOverrides) = AgentOverrides(
         other.maxSteps ?: maxSteps, other.maxToolCallsPerStep ?: maxToolCallsPerStep, other.temperature ?: temperature,
         other.charsPerToken ?: charsPerToken, other.thinking ?: thinking, other.maxResultChars ?: maxResultChars,
         other.outputReserveShare ?: outputReserveShare, other.maxExploreSteps ?: maxExploreSteps, other.maxReReads ?: maxReReads,
-        other.repoMapChars ?: repoMapChars, other.autoCompactAt ?: autoCompactAt,
+        other.repoMapChars ?: repoMapChars, other.instructionChars ?: instructionChars, other.autoCompactAt ?: autoCompactAt,
     )
 }
 
@@ -225,6 +226,7 @@ object SettingsLoader {
                     maxExploreSteps = int(agent, "agent", "maxExploreSteps", 1..1000),
                     maxReReads = int(agent, "agent", "maxReReads", 1..1000),
                     repoMapChars = int(agent, "agent", "repoMapChars", 0..100_000),
+                    instructionChars = int(agent, "agent", "instructionChars", 500..100_000),
                     autoCompactAt = double(agent, "agent", "autoCompactAt", 0.0..1.0),
                 ),
             )

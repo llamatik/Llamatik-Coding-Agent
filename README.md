@@ -115,7 +115,7 @@ Also: `@path` attaches a file (Tab completes paths and commands), `!cmd` runs a 
 
 (or `--check "<command>"`, repeatable). After each change the commands run, and what they print goes back to the model as `file:line: message` diagnostics when the output has them.
 
-**Project map.** The system prompt carries a compact list of the source files and what each declares, so a small model knows where things are before its first tool call (`agent.repoMapChars`, 0 turns it off; it is left out of windows under 6K tokens). **Auto-compact:** when the conversation fills more than `agent.autoCompactAt` (default 0.7) of what history may use, it is summarized before the next task. The spinner shows how full the window is.
+**Project map.** The system prompt carries a compact list of the source files and what each declares, so a small model knows where things are before its first tool call (`agent.repoMapChars`, 0 turns it off; it is left out of windows under 6K tokens). **Project notes size:** only the first `agent.instructionChars` characters of `LLAMATIK.md` (default 2000, about 800 tokens) go into every request; the rest is cut, and the agent is told so. Raise it for a longer file (e.g. `"instructionChars": 6000`), keeping in mind that it takes room from small context windows every time. `@file` imports are separate: up to 3 files, 1500 characters each. **Auto-compact:** when the conversation fills more than `agent.autoCompactAt` (default 0.7) of what history may use, it is summarized before the next task. The spinner shows how full the window is.
 
 **Piping and scripting.** `git diff | llamatik -p "review this"` gives the agent the piped text (read automatically when there is any; `--stdin` waits for slow producers). `llamatik -p "..." --output-format json` prints one JSON document (`success`, `result`, `toolCalls`, `editedFiles`, `checks`, `usage`) and sends everything else to stderr.
 
@@ -170,6 +170,7 @@ Like Claude Code, the CLI reads JSON settings files; later ones win, and command
     "temperature": 0.3,         // sampling temperature is capped to this while the agent works
     "charsPerToken": 2.5,       // lower = more cautious prompt sizing (source code is ~2.5-3)
     "maxResultChars": 16000,    // largest tool result sent to the model
+    "instructionChars": 2000,   // how much of LLAMATIK.md is put in the prompt (500 - 100000)
     "outputReserveShare": 0.25, // share of the context kept free for the reply
     "thinking": false           // let reasoning models think before each reply (slower)
   },

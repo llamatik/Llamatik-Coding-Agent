@@ -48,6 +48,9 @@ llamatik -C ~/code/app -m model.gguf --yes -p "add a README section about setup"
   build and test commands can run at all. `--yes` approves everything for unattended use. When there is no
   terminal to ask (output piped, no `--yes`), edits are skipped rather than applied.
 * Put project rules in `LLAMATIK.md` (or `AGENTS.md`) at the project root; they are added to the prompt.
+  Only the first 2000 characters are used (the agent is told when the file is cut); set `agent.instructionChars`
+  in a settings file to allow more. A line `@docs/x.md` imports another file (up to 3, 1500 characters each).
+  `/config` shows the value in effect. The ACP agent always uses the default.
 * In a session: `/help`, `/clear` (forget the conversation), `/yes` (toggle auto-approve), `/exit`.
   `Ctrl-C` stops the current task; pressed again with nothing running it exits.
 * `--debug` prints each raw model reply, which helps when a small model ignores the tool format.

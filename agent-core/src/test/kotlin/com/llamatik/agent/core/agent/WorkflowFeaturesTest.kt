@@ -264,6 +264,17 @@ class WorkflowFeaturesTest {
         assertTrue(FilePromptSources(env(missing), "test").rulesPromptBlock().contains("@nope.md"))
     }
 
+    @Test
+    fun `a long instructions file is cut at the limit and says so`() {
+        val root = project("LLAMATIK.md" to "a".repeat(100) + "TAIL")
+        val cut = FilePromptSources(env(root), "test", maxInstructionChars = 50).rulesPromptBlock()
+        assertFalse(cut.contains("TAIL"))
+        assertTrue(cut.contains("LLAMATIK.md cut at 50 characters"))
+        val whole = FilePromptSources(env(root), "test", maxInstructionChars = 500).rulesPromptBlock()
+        assertTrue(whole.contains("TAIL") && !whole.contains("cut at"))
+        assertEquals(2_000, CodingLimits().instructionChars)
+    }
+
     // ── Sandbox ──────────────────────────────────────────────────────────────
 
     @Test

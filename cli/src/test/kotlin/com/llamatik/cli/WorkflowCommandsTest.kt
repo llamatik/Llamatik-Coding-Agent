@@ -47,14 +47,14 @@ class WorkflowCommandsTest {
               "permissions": { "acceptEdits": true },
               "hooks": { "afterEdit": ["./gradlew compileKotlin", "ktlint ${'$'}FILES"], "timeoutSeconds": 300 },
               "planner": { "server": "big-box:8080" },
-              "agent": { "repoMapChars": 5000, "autoCompactAt": 0.5 } }
+              "agent": { "repoMapChars": 5000, "instructionChars": 7000, "autoCompactAt": 0.5 } }
         """.trimIndent(), "f.json")
         assertTrue(warnings.isEmpty())
         assertEquals(true, s.sandbox); assertEquals(true, s.acceptEdits)
         assertEquals(listOf("./gradlew compileKotlin", "ktlint \$FILES"), s.hooks.afterEdit)
         assertEquals(300, s.hooks.timeoutSeconds)
         assertEquals("big-box:8080", s.planner.server)
-        assertEquals(5000, s.agent.repoMapChars); assertEquals(0.5, s.agent.autoCompactAt!!, 0.0)
+        assertEquals(5000, s.agent.repoMapChars); assertEquals(7000, s.agent.instructionChars); assertEquals(0.5, s.agent.autoCompactAt!!, 0.0)
     }
 
     @Test

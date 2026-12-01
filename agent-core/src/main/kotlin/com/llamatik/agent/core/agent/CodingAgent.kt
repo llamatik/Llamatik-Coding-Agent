@@ -128,6 +128,8 @@ data class CodingLimits(
     val outputReserveShare: Double = 0.25,
     /** Largest project map in the system prompt, in characters (also capped to a share of the window); 0 leaves it out. */
     val repoMapChars: Int = 3_000,
+    /** Largest part of the project instructions file (`LLAMATIK.md`) put in the system prompt, in characters; the rest is cut. */
+    val instructionChars: Int = FilePromptSources.DEFAULT_MAX_INSTRUCTION_CHARS,
     /** Compact the conversation before a task when it fills more than this share of what history may use; 0 never does. */
     val autoCompactAt: Double = 0.7,
 )
