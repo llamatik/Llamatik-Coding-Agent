@@ -364,7 +364,10 @@ class CliAppTest {
     fun `commit writes the message with the model and commits after approval`() {
         val root = project("a.txt" to "one\n")
         fun git(vararg a: String) = ProcessBuilder("git", "-c", "user.email=t@t", "-c", "user.name=t", *a).directory(root).redirectErrorStream(true).start().also { it.inputStream.readBytes(); it.waitFor() }
-        git("init", "-q"); git("add", "-A"); git("commit", "-q", "-m", "init")
+        git("init", "-q")
+        // The app's own `git commit` needs an identity too; CI machines have no global one.
+        git("config", "user.email", "t@t"); git("config", "user.name", "t")
+        git("add", "-A"); git("commit", "-q", "-m", "init")
         File(root, "a.txt").writeText("two\n")
         val t = ScriptedTerminal("/commit", "y", "/exit")
         val code = app(CliOptions(workDir = root.toPath()), t, FakeBackend("Change a.txt to two")).run()
