@@ -2,6 +2,9 @@ package com.llamatik.agent.core.backend
 
 import com.llamatik.agent.core.model.ChatMessage
 
+/** A LoRA adapter (GGUF) applied on top of the loaded local model. [scale] 1.0 = as trained. */
+data class LoraAdapter(val path: String, val scale: Float = 1.0f)
+
 data class BackendConfig(
     val modelIdOrPath: String,
     val temperature: Double,
@@ -11,7 +14,7 @@ data class BackendConfig(
     val useMmap: Boolean,
     val flashAttention: Boolean,
     val batchSize: Int,
-    /** Number of model layers to offload to GPU. 0 = CPU only, -1 = all layers. */
+    /** Number of model layers to offload to GPU. 0 = CPU only, -1 = all layers, -2 = the platform default. */
     val gpuLayers: Int = 0,
     val localOnly: Boolean,
     /** Nucleus sampling: only the smallest set of tokens whose probabilities add up to this is considered. */
@@ -20,6 +23,8 @@ data class BackendConfig(
     val topK: Int = 40,
     /** Above 1.0 discourages repeating tokens already generated. */
     val repeatPenalty: Double = 1.1,
+    /** LoRA adapters stacked on the local model; ignored by server backends. */
+    val loraAdapters: List<LoraAdapter> = emptyList(),
 )
 
 enum class SessionTag { AGENT, CHAT, BENCHMARK }

@@ -97,7 +97,9 @@ class LocalLlamaBackend(
         val handle = object : GenerationHandle {
             override fun cancel() {
                 cancelled.set(true)
-                if (!nativeFinished.get()) activeSession.get()?.cancel()
+                if (!nativeFinished.get()) {
+                    if (reusesKvCache(request.sessionTag)) LlamaBridge.nativeCancelGenerate() else activeSession.get()?.cancel()
+                }
             }
             override val isCancelled: Boolean get() = cancelled.get()
         }
@@ -110,11 +112,13 @@ class LocalLlamaBackend(
             try {
                 validateConfig(request.config)
                 ensureModelReady(request.config)
-                val session = sessionFor(request.sessionTag) ?: error("Could not create inference session for ${request.sessionTag}")
+                val reuse = reusesKvCache(request.sessionTag)
+                val session = if (reuse) null else sessionFor(request.sessionTag) ?: error("Could not create inference session for ${request.sessionTag}")
                 activeSession.set(session)
-                // Every request carries the whole conversation, but the native session keeps the KV cache of the
-                // previous ones: without this the cache fills up after a few requests ("context full, session reset").
-                session.reset()
+                // Every request carries the whole conversation. The agent reuses the model's own KV cache
+                // (generateContinueStream keeps the longest token prefix shared with the previous request and decodes
+                // only the rest); other sessions start clean, otherwise their cache fills up ("context full, session reset").
+                session?.reset()
                 // If cancel() was called before we reached this point, stop now.
                 if (cancelled.get()) return@execute
 
@@ -160,7 +164,7 @@ class LocalLlamaBackend(
                         if (done.compareAndSet(false, true) && !cancelled.get()) callbacks.onError(message, null)
                     }
                 }
-                session.stream(prompt, guard)
+                if (session == null) LlamaBridge.generateContinueStream(prompt, guard) else session.stream(prompt, guard)
                 nativeFinished.set(true)
             } catch (t: Throwable) {
                 nativeFinished.set(true)
@@ -197,6 +201,9 @@ class LocalLlamaBackend(
 
     // ── Model and sessions ───────────────────────────────────────────────────
 
+    /** The agent re-sends a growing conversation, so it benefits from prefix reuse; there is one such cache per model. */
+    private fun reusesKvCache(tag: SessionTag) = tag == SessionTag.AGENT
+
     private fun sessionFor(tag: SessionTag): LlamaSession? = synchronized(lock) {
         sessions[tag] ?: LlamaBridge.createSession()?.also { sessions[tag] = it }
     }
@@ -209,7 +216,7 @@ class LocalLlamaBackend(
     private fun ensureModelReady(config: BackendConfig) {
         val modelPath = (fixedPath ?: validateModelPath(config.modelIdOrPath, messages.noModel)).toString()
         synchronized(lock) {
-            val params = listOf(config.contextLength, config.batchSize, config.numThreads, config.flashAttention, config.gpuLayers)
+            val params = listOf(config.contextLength, config.batchSize, config.numThreads, config.flashAttention, config.gpuLayers, config.loraAdapters)
             val unchanged = loadedModel == modelPath && loadedParams == params
             applySampling(config)
             if (unchanged) return
@@ -218,9 +225,19 @@ class LocalLlamaBackend(
             closeSessionsLocked()
             loadedModel = null
             loadedFinetuneType = null
+            runCatching { LlamaBridge.sessionReset() }
             if (!LlamaBridge.initGenerateModel(modelPath)) error("Failed to initialize Llamatik model: $modelPath")
             loadedModel = modelPath
             loadedParams = params
+            // Adapters belong to the loaded model: they are dropped on every reload, so attach them again.
+            config.loraAdapters.forEach { a ->
+                if (LlamaBridge.loadLoraAdapter(a.path, a.scale) < 1) {
+                    LlamaBridge.clearLoraAdapters()
+                    loadedModel = null
+                    loadedParams = null
+                    error("Failed to load LoRA adapter ${a.path}: it must be a GGUF adapter trained for this base model")
+                }
+            }
             loadedFinetuneType = runCatching { LlamaBridge.getModelFinetuneType() }.getOrNull()
             logger.info("Model loaded: $modelPath (finetune=$loadedFinetuneType, n_ctx=${config.contextLength})")
         }

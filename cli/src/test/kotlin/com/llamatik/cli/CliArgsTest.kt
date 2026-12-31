@@ -37,6 +37,12 @@ class CliArgsTest {
     }
 
     @Test
+    fun `parses lora adapters with an optional scale`() {
+        val o = CliArgs.parse(listOf("--lora", "/m/a.gguf", "--lora=/m/b.gguf:0.5"))
+        assertEquals(listOf("/m/a.gguf" to 1.0f, "/m/b.gguf" to 0.5f), o.lora.map { it.path to it.scale })
+    }
+
+    @Test
     fun `reports bad usage`() {
         listOf(
             listOf("--bogus") to "Unknown option",

@@ -208,7 +208,7 @@ object SettingsLoader {
                     contextSize = int(inference, "inference", "contextSize", 512..Int.MAX_VALUE),
                     threads = int(inference, "inference", "threads", 1..4096),
                     batchSize = int(inference, "inference", "batchSize", 64..Int.MAX_VALUE),
-                    gpuLayers = int(inference, "inference", "gpuLayers", -1..Int.MAX_VALUE),
+                    gpuLayers = int(inference, "inference", "gpuLayers", -2..Int.MAX_VALUE),
                     flashAttention = bool(inference, "inference", "flashAttention"),
                     useMmap = bool(inference, "inference", "useMmap"),
                     topP = double(inference, "inference", "topP", 0.0..1.0),

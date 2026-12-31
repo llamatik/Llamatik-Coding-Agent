@@ -160,7 +160,7 @@ Like Claude Code, the CLI reads JSON settings files; later ones win, and command
     "topK": 40,
     "repeatPenalty": 1.1,
     "threads": 8,
-    "gpuLayers": -1,            // 0 = CPU only, -1 = all layers
+    "gpuLayers": -1,            // 0 = CPU only, -1 = all layers, -2 = platform default
     "flashAttention": false,
     "useMmap": true
   },

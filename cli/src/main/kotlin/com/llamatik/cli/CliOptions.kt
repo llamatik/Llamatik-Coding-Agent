@@ -4,6 +4,7 @@ import com.llamatik.agent.backends.InferenceParams
 import com.llamatik.agent.backends.auto.AutoTuner
 import com.llamatik.agent.backends.auto.Suggestion
 import com.llamatik.agent.core.agent.CodingLimits
+import com.llamatik.agent.core.backend.LoraAdapter
 import java.io.File
 import java.nio.file.Path
 
@@ -59,6 +60,8 @@ data class CliOptions(
     val stdin: String? = null,
     /** `--continue`: pick up the latest conversation of this project. */
     val resume: Boolean = false,
+    /** `--lora path[:scale]`, repeatable. */
+    val lora: List<LoraAdapter> = emptyList(),
     val help: Boolean = false,
     val version: Boolean = false,
 )
@@ -93,7 +96,7 @@ fun CliOptions.withSettings(
         plannerModel = if (plannerModel != null || plannerServer != null) plannerModel else s.planner.model,
         plannerServer = if (plannerModel != null || plannerServer != null) plannerServer else s.planner.server,
         // defaults < tuned for this machine < settings files < flags
-        params = fromMachine.over(s.inference).over(flagOverrides).applyTo(InferenceParams()),
+        params = fromMachine.over(s.inference).over(flagOverrides).applyTo(InferenceParams()).copy(loraAdapters = lora),
         autoNotes = tuned?.notes.orEmpty(),
         limits = s.agent.over(agentFlags).applyTo(CodingLimits()),
         configFiles = loaded.files, configWarnings = loaded.warnings,
@@ -155,6 +158,13 @@ object CliArgs {
                 "--repeat-penalty" -> { val x = v().toDoubleOrNull() ?: throw UsageException("--repeat-penalty needs a number"); p = p.copy(repeatPenalty = x); f = f.copy(repeatPenalty = x) }
                 "--flash-attention" -> { p = p.copy(flashAttention = true); f = f.copy(flashAttention = true) }
                 "--no-mmap" -> { p = p.copy(useMmap = false); f = f.copy(useMmap = false) }
+                "--lora" -> {
+                    val spec = v()
+                    val at = spec.lastIndexOf(':')
+                    val scale = if (at > 1) spec.substring(at + 1).toFloatOrNull() else null
+                    val adapter = if (scale != null) LoraAdapter(spec.substring(0, at), scale) else LoraAdapter(spec)
+                    o = o.copy(lora = o.lora + adapter)
+                }
                 "--no-auto" -> o = o.copy(noAuto = true)
                 "--max-steps" -> { val x = n(); af = af.copy(maxSteps = x) }
                 "--think" -> af = af.copy(thinking = true)
@@ -232,7 +242,8 @@ object CliArgs {
         |      --top-k <n>             top-k sampling (default 40)
         |      --repeat-penalty <n>    repetition penalty (default 1.1)
         |      --threads <n>           CPU threads
-        |      --gpu-layers <n>        layers offloaded to the GPU (0 = CPU only, -1 = all)
+        |      --gpu-layers <n>        layers offloaded to the GPU (0 = CPU only, -1 = all, -2 = platform default)
+        |      --lora <file[:scale]>   apply a LoRA adapter (GGUF) to the local model; repeatable
         |      --flash-attention       enable flash attention
         |      --no-mmap               do not memory-map the model file
         |

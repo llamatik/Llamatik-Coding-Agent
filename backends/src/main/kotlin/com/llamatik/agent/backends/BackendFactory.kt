@@ -7,6 +7,7 @@ import com.llamatik.agent.backends.remote.ServerConnector
 import com.llamatik.agent.backends.remote.TokenStore
 import com.llamatik.agent.core.backend.AssistantBackend
 import com.llamatik.agent.core.backend.BackendConfig
+import com.llamatik.agent.core.backend.LoraAdapter
 
 /** Inference parameters for command-line hosts; the defaults match the IDE plugin's. */
 data class InferenceParams(
@@ -15,18 +16,20 @@ data class InferenceParams(
     val contextSize: Int = 16384,
     val threads: Int = maxOf(1, Runtime.getRuntime().availableProcessors() / 2),
     val batchSize: Int = 2048,
-    /** Layers offloaded to the GPU: 0 = CPU only, -1 = all. */
+    /** Layers offloaded to the GPU: 0 = CPU only, -1 = all, -2 = the platform default. */
     val gpuLayers: Int = if (System.getProperty("os.name").contains("Mac", ignoreCase = true)) -1 else 0,
     val flashAttention: Boolean = false,
     val useMmap: Boolean = true,
     val topP: Double = 0.95,
     val topK: Int = 40,
     val repeatPenalty: Double = 1.1,
+    val loraAdapters: List<LoraAdapter> = emptyList(),
 ) {
     fun toConfig(modelLabel: String) = BackendConfig(
         modelIdOrPath = modelLabel, temperature = temperature, maxTokens = maxTokens, contextLength = contextSize,
         numThreads = threads, useMmap = useMmap, flashAttention = flashAttention, batchSize = batchSize,
         gpuLayers = gpuLayers, localOnly = true, topP = topP, topK = topK, repeatPenalty = repeatPenalty,
+        loraAdapters = loraAdapters,
     )
 }
 
